@@ -264,11 +264,16 @@ public abstract class LongHeaderPacket extends QuicPacket {
         int length;
         try {
             // https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2
-            // "This is the length of the remainder of the packet (that is, the Packet Number and Payload fields) in bytes, encoded as a variable-length integer"
+            // "This is the length of the remainder of the packet (that is, the Packet Number and Payload fields) in bytes,
+            //  encoded as a variable-length integer"
             length = VariableLengthInteger.parseInt(buffer);
         }
-        catch (IllegalArgumentException | InvalidIntegerEncodingException | IntegerTooLargeException invalidInt) {
-            throw new TransportError(QuicConstants.TransportErrorCode.FRAME_ENCODING_ERROR);
+        catch (InvalidIntegerEncodingException | IntegerTooLargeException invalidInt) {
+            // https://www.rfc-editor.org/rfc/rfc9000.html#section-5.2
+            // "Invalid packets that lack strong integrity protection, such as Initial, Retry, or Version Negotiation,
+            //  MAY be discarded. An endpoint MUST generate a connection error if processing the contents of these packets
+            //  prior to discovering an error, or fully revert any changes made during that processing."
+            throw new InvalidPacketException();
         }
 
         try {

@@ -402,7 +402,7 @@ abstract public class QuicPacket {
             throw new InvalidPacketException("unexpected large int value");
         }
         catch (BufferUnderflowException | IntegerTooLargeException e) {
-            // Buffer underflow is obviously a frame encoding error.
+            // Buffer underflow is obviously a frame encoding error (in this context).
             // In this context, integer too large means there is an int value in the frame that can't be valid (e.g.
             // a length of a byte array > 2^32-1), so this really is a frame encoding error.
             log.error("Parse error while parsing frame of type " + frameType + ".");
