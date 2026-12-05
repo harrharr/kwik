@@ -151,6 +151,8 @@ public class QuicClientConnectionImpl extends QuicConnectionImpl implements Quic
     private volatile byte[] token;
     private final CountDownLatch handshakeFinishedCondition = new CountDownLatch(1);
     private volatile TransportParameters peerTransportParams;
+    private boolean processedRetryPacket = false;
+    private boolean processedInitialPacket = false;
     private KeepAliveActor keepAliveActor;
     private String applicationProtocol;
     private final List<QuicSessionTicket> newSessionTickets = Collections.synchronizedList(new ArrayList<>());
@@ -709,6 +711,7 @@ public class QuicClientConnectionImpl extends QuicConnectionImpl implements Quic
             handleVersionNegotiation(packet.getVersion());
         }
         connectionIdManager.registerInitialPeerCid(packet.getSourceConnectionId());
+        processedInitialPacket = true;
         processFrames(packet, metaData);
         ignoreVersionNegotiation = true;
         return ProcessResult.Continue;
@@ -750,12 +753,10 @@ public class QuicClientConnectionImpl extends QuicConnectionImpl implements Quic
         return ProcessResult.Continue;
     }
 
-    private volatile boolean processedRetryPacket = false;
-
     @Override
     public ProcessResult process(RetryPacket packet, PacketMetaData metaData) {
         if (packet.validateIntegrityTag(connectionIdManager.getOriginalDestinationConnectionId())) {
-            if (!processedRetryPacket) {
+            if (!processedRetryPacket && !processedInitialPacket) {
                 // https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.5
                 // "A client MUST accept and process at most one Retry packet for each connection attempt. After the client
                 //  has received and processed an Initial or Retry packet from the server, it MUST discard any subsequent
@@ -785,7 +786,7 @@ public class QuicClientConnectionImpl extends QuicConnectionImpl implements Quic
                 cryptoStream.write(originalClientHello, true);
 
             } else {
-                log.error("Ignoring RetryPacket, because already processed one.");
+                log.error("Ignoring RetryPacket, because already processed " + (processedRetryPacket? "a Retry": "an Initial") + " packet.");
             }
         }
         else {

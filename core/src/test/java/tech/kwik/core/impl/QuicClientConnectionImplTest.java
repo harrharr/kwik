@@ -290,6 +290,27 @@ class QuicClientConnectionImplTest {
         verify(connection).immediateCloseWithError(errorCaptor.capture(), any(), any());
         assertThat(errorCaptor.getValue()).isEqualTo(TRANSPORT_PARAMETER_ERROR.value);
     }
+
+    @Test
+    void retryPacketReceivedAfterInitialPacketShouldBeIgnored() throws Exception {
+        // Given
+        simulateHandshaking();
+        originalDestinationConnectionId = new byte[] { 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18 };
+        // By using a fixed value for the original destination connection, the integrity tag will also have a fixed value, which simplifies the test
+        setFixedOriginalDestinationConnectionId(originalDestinationConnectionId);
+        byte[] serverConnectionId = { 0x05, 0x05, 0x05, 0x05 };
+        connection.process(new InitialPacket(Version.getDefault(), serverConnectionId, destinationConnectionId, null, new PingFrame()), null);
+
+        // When
+        // https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.5.2
+        // "After the client has received and processed an Initial or Retry packet from the server, it MUST discard any
+        //  subsequent Retry packets that it receives."
+        RetryPacket retryPacket = createRetryPacket(originalDestinationConnectionId, "9442e0ac29f6d650adc5e4b4a3cd12cc");
+        connection.process(retryPacket, null);
+
+        // Then
+        verify(sender, never()).setInitialToken(any(byte[].class));
+    }
     //endregion
 
     //region transport parameters
