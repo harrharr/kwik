@@ -756,8 +756,13 @@ public class QuicClientConnectionImpl extends QuicConnectionImpl implements Quic
     @Override
     public ProcessResult process(RetryPacket packet, PacketMetaData metaData) {
         if (packet.validateIntegrityTag(connectionIdManager.getOriginalDestinationConnectionId())) {
-            if (!processedRetryPacket && !processedInitialPacket) {
-                // https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.5
+            if (packet.getRetryToken().length == 0) {
+                // https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.5.2
+                // "A client MUST discard a Retry packet with a zero-length Retry Token field."
+                log.error("Discarding Retry packet, because token is empty.");
+            }
+            else if (!processedRetryPacket && !processedInitialPacket) {
+                // https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.5.2
                 // "A client MUST accept and process at most one Retry packet for each connection attempt. After the client
                 //  has received and processed an Initial or Retry packet from the server, it MUST discard any subsequent
                 //  Retry packets that it receives."
@@ -785,7 +790,8 @@ public class QuicClientConnectionImpl extends QuicConnectionImpl implements Quic
                 CryptoStream cryptoStream = getCryptoStream(Initial);
                 cryptoStream.write(originalClientHello, true);
 
-            } else {
+            }
+            else {
                 log.error("Ignoring RetryPacket, because already processed " + (processedRetryPacket? "a Retry": "an Initial") + " packet.");
             }
         }

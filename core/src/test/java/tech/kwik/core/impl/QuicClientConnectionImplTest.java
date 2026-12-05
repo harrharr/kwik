@@ -311,6 +311,24 @@ class QuicClientConnectionImplTest {
         // Then
         verify(sender, never()).setInitialToken(any(byte[].class));
     }
+
+    @Test
+    void retryPacketWithZeroLengthTokenShouldBeDiscarded() throws Exception {
+        // Given
+        simulateSuccessfulConnect();
+        originalDestinationConnectionId = new byte[] { 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18 };
+        // By using a fixed value for the original destination connection, the integrity tag will also have a fixed value, which simplifies the test
+        setFixedOriginalDestinationConnectionId(originalDestinationConnectionId);
+
+        // When
+        // https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.5.2
+        // "A client MUST discard a Retry packet with a zero-length Retry Token field."
+        RetryPacket retryPacket = createRetryPacket(originalDestinationConnectionId, new byte[0], "373d236b791b0f5cf63e0849a33d0d14");
+        connection.process(retryPacket, null);
+
+        // Then
+        verify(sender, never()).setInitialToken(any(byte[].class));
+    }
     //endregion
 
     //region transport parameters
@@ -1066,9 +1084,12 @@ class QuicClientConnectionImplTest {
     }
 
     private RetryPacket createRetryPacket(byte[] originalDestinationConnectionId, String integrityTagValue) throws Exception {
+        return createRetryPacket(originalDestinationConnectionId, new byte[] { 0x01, 0x02, 0x03 }, integrityTagValue);
+    }
+
+    private RetryPacket createRetryPacket(byte[] originalDestinationConnectionId, byte[] retryToken, String integrityTagValue) throws Exception {
         byte[] sourceConnectionId = { 0x0b, 0x0b, 0x0b, 0x0b };
         byte[] destinationConnectionId = { 0x0f, 0x0f, 0x0f, 0x0f };
-        byte[] retryToken = { 0x01, 0x02, 0x03 };
         RetryPacket retryPacket = new RetryPacket(Version.getDefault(), sourceConnectionId, destinationConnectionId, originalDestinationConnectionId, retryToken);
         FieldSetter.setField(retryPacket, RetryPacket.class.getDeclaredField("retryIntegrityTag"), hexToBytes(integrityTagValue));
         return retryPacket;
