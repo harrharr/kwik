@@ -74,10 +74,10 @@ class HandshakePacketTest {
 
     @Test
     void parseCorruptedPacketWithTooSmallLength() throws Exception {
-        String data = "e5ff00001b 040d0d0d0d0 40e0e0e0e 004e6f01d930078872bd5b3208c041a80cab857e6fa776b7fdb3b195".replace(" ", "");
+        String data = "e500000001 040d0d0d0d0 40e0e0e0e 004e6f01d930078872bd5b3208c041a80cab857e6fa776b7fdb3b195".replace(" ", "");
         ByteBuffer buffer = ByteBuffer.wrap(ByteUtils.hexToBytes(data));
 
-        HandshakePacket handshakePacket = new HandshakePacket(Version.getDefault());
+        HandshakePacket handshakePacket = new HandshakePacket(Version.QUIC_version_1);
 
         assertThatThrownBy(
                 () -> handshakePacket.parse(buffer, aead, 0, mock(Logger.class), 4)
@@ -86,21 +86,21 @@ class HandshakePacketTest {
 
     @Test
     void parseCorruptedPacketWithInvalidDestinationConnectionIdLength() throws Exception {
-        String data = "e5ff00001b f70d0d0d0d0 40e0e0e0e 1b4e6f01d930078872bd5b3208c041a80cab857e6fa776b7fdb3b195".replace(" ", "");
+        String data = "e500000001 f70d0d0d0d0 40e0e0e0e 1b4e6f01d930078872bd5b3208c041a80cab857e6fa776b7fdb3b195".replace(" ", "");
         ByteBuffer buffer = ByteBuffer.wrap(ByteUtils.hexToBytes(data));
 
-        HandshakePacket handshakePacket = new HandshakePacket(Version.getDefault());
+        HandshakePacket handshakePacket = new HandshakePacket(Version.QUIC_version_1);
         assertThatThrownBy(
-                () ->         handshakePacket.parse(buffer, aead, 0, mock(Logger.class), 4)
+                () -> handshakePacket.parse(buffer, aead, 0, mock(Logger.class), 4)
         ).isInstanceOf(InvalidPacketException.class);
     }
 
     @Test
     void parseCorruptedPacketWithInvalidSourceConnectionIdLength() throws Exception {
-        String data = "e5ff00001b 040d0d0d0d eb0e0e0e0e 1b4e6f01d930078872bd5b3208c041a80cab857e6fa776b7fdb3b195".replace(" ", "");
+        String data = "e500000001 040d0d0d0d eb0e0e0e0e 1b4e6f01d930078872bd5b3208c041a80cab857e6fa776b7fdb3b195".replace(" ", "");
         ByteBuffer buffer = ByteBuffer.wrap(ByteUtils.hexToBytes(data));
 
-        HandshakePacket handshakePacket = new HandshakePacket(Version.getDefault());
+        HandshakePacket handshakePacket = new HandshakePacket(Version.QUIC_version_1);
         assertThatThrownBy(
                 () -> handshakePacket.parse(buffer, aead, 0, mock(Logger.class), 4)
         ).isInstanceOf(InvalidPacketException.class);
@@ -108,10 +108,10 @@ class HandshakePacketTest {
 
     @Test
     void parseCorruptedPacketIncorrectLengthCausesUnderflow() throws Exception {
-        String data = "e5ff00001b 0f0d0d0d0d0 40e0e0e0e 1b4e6f01d930078872bd5b3208c041a80cab857e6fa776b7fdb3b195".replace(" ", "");
+        String data = "e500000001 0f0d0d0d0d0 40e0e0e0e 1b4e6f01d930078872bd5b3208c041a80cab857e6fa776b7fdb3b195".replace(" ", "");
         ByteBuffer buffer = ByteBuffer.wrap(ByteUtils.hexToBytes(data));
 
-        HandshakePacket handshakePacket = new HandshakePacket(Version.getDefault());
+        HandshakePacket handshakePacket = new HandshakePacket(Version.QUIC_version_1);
         assertThatThrownBy(
                 () -> handshakePacket.parse(buffer, aead, 0, mock(Logger.class), 4)
         ).isInstanceOf(InvalidPacketException.class);
@@ -119,10 +119,10 @@ class HandshakePacketTest {
 
     @Test
     void parseCorruptedPacketInvalidLengthCausesVarIntOverflow() throws Exception {
-        String data = "e5ff00001b 040d0d0d0d0 40e0e0e0e fb4e6f01d930078872bd5b3208c041a80cab857e6fa776b7fdb3b195".replace(" ", "");
+        String data = "e500000001 040d0d0d0d0 40e0e0e0e fb4e6f01d930078872bd5b3208c041a80cab857e6fa776b7fdb3b195".replace(" ", "");
         ByteBuffer buffer = ByteBuffer.wrap(ByteUtils.hexToBytes(data));
 
-        HandshakePacket handshakePacket = new HandshakePacket(Version.getDefault());
+        HandshakePacket handshakePacket = new HandshakePacket(Version.QUIC_version_1);
         assertThatThrownBy(
                 () -> handshakePacket.parse(buffer, aead, 0, mock(Logger.class), 4)
         ).isInstanceOf(InvalidPacketException.class);

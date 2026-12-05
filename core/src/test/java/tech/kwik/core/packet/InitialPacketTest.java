@@ -102,11 +102,11 @@ class InitialPacketTest {
     @Test
     void parseInitialWithInvalidTokenLength() throws Exception {
         // Sample data: just an AckFrame; the token length is artificially extended, so the packet won't decrypt
-        String data = "c1ff00001d08dcd29c5480f39a2400" + "40df" + "16c5c0fd62ee66cef81ed15b2867db463f62c7ce62e9de";
+        String data = "c10000000108dcd29c5480f39a2400" + "40df" + "16c5c0fd62ee66cef81ed15b2867db463f62c7ce62e9de";
 
-        InitialPacket initialPacket = new InitialPacket(Version.getDefault());
+        InitialPacket initialPacket = new InitialPacket(Version.QUIC_version_1);
 
-        ConnectionSecrets connectionSecrets = new ConnectionSecrets(VersionHolder.with(Version.IETF_draft_29), Role.Client, null, logger);
+        ConnectionSecrets connectionSecrets = new ConnectionSecrets(VersionHolder.with(Version.QUIC_version_1), Role.Client, null, logger);
         connectionSecrets.computeInitialKeys(ByteUtils.hexToBytes("dcd29c5480f39a24"));
 
         Aead aead = connectionSecrets.getServerAead(EncryptionLevel.Initial);
