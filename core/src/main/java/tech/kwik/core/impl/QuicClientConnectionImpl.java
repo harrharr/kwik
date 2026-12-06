@@ -767,6 +767,10 @@ public class QuicClientConnectionImpl extends QuicConnectionImpl implements Quic
                 //  has received and processed an Initial or Retry packet from the server, it MUST discard any subsequent
                 //  Retry packets that it receives."
                 processedRetryPacket = true;
+                // https://www.rfc-editor.org/rfc/rfc9000.html#section-6.2
+                // "A client MUST discard any Version Negotiation packet if it has received and successfully processed
+                //  any other packet, including an earlier Version Negotiation packet."
+                ignoreVersionNegotiation = true;
 
                 token = packet.getRetryToken();
                 sender.setInitialToken(token);

@@ -65,6 +65,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.*;
@@ -705,6 +706,21 @@ class QuicClientConnectionImplTest {
         catch (Throwable exception) {
             fail();
         }
+    }
+
+    @Test
+    void versionNegotiationAfterClientHasProcessedRetryPacketShouldBeIgnored() throws Exception {
+        // Given
+        simulateConnectionReceivingRetryPacket();
+
+        // When
+        // https://www.rfc-editor.org/rfc/rfc9000.html#section-6.2
+        // "A client MUST discard any Version Negotiation packet if it has received and successfully processed any
+        //  other packet, including an earlier Version Negotiation packet."
+        VersionNegotiationPacket vn = new VersionNegotiationPacket(List.of(Version.QUIC_version_2), new byte[0], new byte[0]);
+
+        // Then
+        assertThatCode(() -> connection.process(vn, null)).doesNotThrowAnyException();
     }
     //endregion
     
