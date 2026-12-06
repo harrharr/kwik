@@ -896,6 +896,25 @@ class QuicClientConnectionImplTest {
         assertThat(connectionTerminatedEvent.closedByPeer()).isTrue();
         assertThat(connectionTerminatedEvent.hasApplicationError()).isFalse();
     }
+
+    @Test
+    void checkingForStatelessResetShouldNotChangeBufferPosition() throws Exception {
+        // Given
+        ConnectionIdManager connectionIdManager = mock(ConnectionIdManager.class);
+        when(connectionIdManager.isStatelessResetToken(any())).thenReturn(false);
+        FieldSetter.setField(connection, connection.getClass().getDeclaredField("connectionIdManager"), connectionIdManager);
+
+        ByteBuffer data = ByteBuffer.allocate(60);
+        data.position(23);
+
+        // When
+        connection.checkForStatelessResetToken(data);
+
+        // Then
+        // If the datagram does not turn out to be a stateless reset, the parser must be able to continue with the next
+        // (coalesced) packet, which starts at the current position.
+        assertThat(data.position()).isEqualTo(23);
+    }
     //endregion
 
     //region stalled

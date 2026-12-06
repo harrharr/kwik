@@ -1318,9 +1318,12 @@ public class QuicClientConnectionImpl extends QuicConnectionImpl implements Quic
     }
 
     protected boolean checkForStatelessResetToken(ByteBuffer data) {
+        if (data.limit() < 16) {
+            return false;
+        }
         byte[] tokenCandidate = new byte[16];
-        data.position(data.limit() - 16);
-        data.get(tokenCandidate);
+        // Use a duplicate, so the position of the original buffer is not changed.
+        data.duplicate().position(data.limit() - 16).get(tokenCandidate);
         boolean isStatelessReset = connectionIdManager.isStatelessResetToken(tokenCandidate);
         return isStatelessReset;
     }
