@@ -28,7 +28,6 @@ import tech.kwik.core.impl.TransportError;
 import tech.kwik.core.impl.VersionHolder;
 import tech.kwik.core.log.Logger;
 
-import java.nio.ByteBuffer;
 import java.util.function.Supplier;
 
 import static tech.kwik.core.common.EncryptionLevel.*;
@@ -48,7 +47,7 @@ public class ServerRolePacketParser extends PacketParser {
     }
 
     @Override
-    protected Aead getAead(QuicPacket packet, ByteBuffer data) throws MissingKeysException, InvalidPacketException, TransportError {
+    protected Aead getAead(QuicPacket packet) throws MissingKeysException, InvalidPacketException, TransportError {
         Aead aead;
 
         if (packet.getVersion().equals(quicVersion.getVersion())) {

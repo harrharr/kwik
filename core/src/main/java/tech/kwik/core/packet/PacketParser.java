@@ -139,7 +139,7 @@ public abstract class PacketParser {
         data.reset();
 
         if (packet.getEncryptionLevel() != null) {
-            Aead aead = getAead(packet, data);
+            Aead aead = getAead(packet);
             long largestPN = packet.getPnSpace() != null? largestPacketNumber[packet.getPnSpace().ordinal()]: 0;
             packet.parse(data, aead, largestPN, log, cidLength);
         }
@@ -157,15 +157,15 @@ public abstract class PacketParser {
 
     /**
      * Get the AEAD to decrypt the given packet.
-     * @param packet  the packet to get the AEAD for. The packet is not yet parsed, but version and encryption level
-     *                are set and can be used to determine the AEAD to use.
-     * @param data
+     *
+     * @param packet the packet to get the AEAD for. The packet is not yet parsed, but version and encryption level
+     *               are set and can be used to determine the AEAD to use.
      * @return
      * @throws MissingKeysException
      * @throws InvalidPacketException
      * @throws TransportError
      */
-    protected abstract Aead getAead(QuicPacket packet, ByteBuffer data) throws MissingKeysException, InvalidPacketException, TransportError;
+    protected abstract Aead getAead(QuicPacket packet) throws MissingKeysException, InvalidPacketException, TransportError;
 
     /**
      * Constructs a (yet empty) long header packet based on the packet flags (first byte).

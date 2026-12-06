@@ -47,7 +47,7 @@ public class ClientRolePacketParser extends PacketParser {
     }
 
     @Override
-    protected Aead getAead(QuicPacket packet, ByteBuffer data) throws MissingKeysException, InvalidPacketException {
+    protected Aead getAead(QuicPacket packet) throws MissingKeysException, InvalidPacketException {
         Aead aead;
         if (packet.getVersion().equals(quicVersion.getVersion())) {
             aead = connectionSecrets.getPeerAead(packet.getEncryptionLevel());
