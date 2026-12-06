@@ -417,15 +417,21 @@ public class QuicTransportParametersExtension implements Extension {
             if (parameterId == 0x73db) extension = "version-negotiation";  // https://datatracker.ietf.org/doc/draft-ietf-quic-version-negotiation/02/
             if (parameterId == 0xde1a) extension = "delayed-ack";  // https://datatracker.ietf.org/doc/html/draft-iyengar-quic-delayed-ack-01#section-3
             if (parameterId == 0xff73db) extension = "version-information-4-13";   // https://datatracker.ietf.org/doc/draft-ietf-quic-version-negotiation/4/
+            if (parameterId == 0x9f81a176) extension = "address-discovery";  // https://datatracker.ietf.org/doc/draft-ietf-quic-address-discovery/01/
             if (parameterId == 0xff02de1aL) extension = "delayed-ack";  // https://datatracker.ietf.org/doc/html/draft-iyengar-quic-delayed-ack-02#section-3
-            String msg;
-            if (extension.isBlank()) {
-                msg = String.format("- unknown transport parameter 0x%04x, size %d", parameterId, size);
+            if (parameterId == 0xff04de1bL) extension = "ack-frequency"; // https://datatracker.ietf.org/doc/html/draft-ietf-quic-ack-frequency-14
+            // https://www.rfc-editor.org/rfc/rfc9000.html#name-reserved-transport-paramete
+            // "Transport parameters with an identifier of the form 31 * N + 27 for integer values of N are reserved ..."
+            if (! (parameterId % 31 == 27)) {
+                String msg;
+                if (extension.isBlank()) {
+                    msg = String.format("- unknown transport parameter 0x%04x, size %d", parameterId, size);
+                }
+                else {
+                    msg = String.format("- unsupported transport parameter 0x%04x, size %d (%s)", parameterId, size, extension);
+                }
+                log.warn(msg);
             }
-            else {
-                msg = String.format("- unsupported transport parameter 0x%04x, size %d (%s)", parameterId, size, extension);
-            }
-            log.warn(msg);
             buffer.get(new byte[size]);
         }
 
