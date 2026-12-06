@@ -18,9 +18,12 @@
  */
 package tech.kwik.core.packet;
 
+import tech.kwik.core.common.EncryptionLevel;
 import tech.kwik.core.crypto.ConnectionSecrets;
+import tech.kwik.core.frame.PingFrame;
 import tech.kwik.core.impl.InvalidPacketException;
 import tech.kwik.core.impl.Role;
+import tech.kwik.core.impl.TestUtils;
 import tech.kwik.core.impl.Version;
 import tech.kwik.core.impl.VersionHolder;
 import tech.kwik.core.log.Logger;
@@ -28,22 +31,32 @@ import tech.kwik.core.test.ByteUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 class ClientRolePacketParserTest {
 
     private PacketParser parser;
+    private PacketFilter processor;
+    private byte[] originalDestinationConnectionId;
 
     @BeforeEach
-    void initObjectUnderTest() {
+    void initObjectUnderTest() throws Exception {
         Logger logger = mock(Logger.class);
         VersionHolder version = new VersionHolder(Version.QUIC_version_1);
-        ConnectionSecrets connectionSecrets = new ConnectionSecrets(version, Role.Server, null, logger);
-        parser = new ClientRolePacketParser(connectionSecrets, version, 0, new byte[8], null, null, logger);
+        originalDestinationConnectionId = new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 };
+        ConnectionSecrets connectionSecrets = new ConnectionSecrets(version, Role.Client, null, logger);
+        connectionSecrets.computeInitialKeys(originalDestinationConnectionId);
+        processor = mock(PacketFilter.class);
+        parser = new ClientRolePacketParser(connectionSecrets, version, 0, originalDestinationConnectionId, processor, null, logger);
     }
 
     @Test
@@ -87,4 +100,36 @@ class ClientRolePacketParserTest {
         ).isInstanceOf(InvalidPacketException.class);
     }
 
+    // region coalesced packets
+    @Test
+    void whenFirstPacketInDatagramCannotBeDecryptedBecauseOfMissingKeysRemainingPacketsShouldBeProcessed() throws Exception {
+        // Given
+        byte[] serverConnectionId = { 0x0a, 0x0a, 0x0a, 0x0a };
+        byte[] clientConnectionId = { 0x0c, 0x0c, 0x0c, 0x0c };
+        // Client has no handshake keys (yet), so this packet cannot be decrypted (whatever keys are used to protect it)
+        HandshakePacket handshakePacket = new HandshakePacket(Version.QUIC_version_1, serverConnectionId, clientConnectionId, new PingFrame());
+        handshakePacket.setPacketNumber(0);
+        byte[] handshakePacketBytes = handshakePacket.generatePacketBytes(TestUtils.createKeys());
+
+        ConnectionSecrets serverSecrets = new ConnectionSecrets(new VersionHolder(Version.QUIC_version_1), Role.Server, null, mock(Logger.class));
+        serverSecrets.computeInitialKeys(originalDestinationConnectionId);
+        InitialPacket initialPacket = new InitialPacket(Version.QUIC_version_1, serverConnectionId, clientConnectionId, null, new PingFrame());
+        initialPacket.setPacketNumber(0);
+        byte[] initialPacketBytes = initialPacket.generatePacketBytes(serverSecrets.getOwnAead(EncryptionLevel.Initial));
+
+        ByteBuffer datagram = ByteBuffer.allocate(handshakePacketBytes.length + initialPacketBytes.length);
+        datagram.put(handshakePacketBytes);
+        datagram.put(initialPacketBytes);
+        datagram.flip();
+
+        // When
+        parser.parseAndProcessPackets(datagram, new PacketMetaData(Instant.now(), new InetSocketAddress(4433), 0, datagram.limit()));
+
+        // Then
+        // https://www.rfc-editor.org/rfc/rfc9000.html#section-12.2
+        // "For example, if decryption fails (because the keys are not available or for any other reason), the receiver
+        //  MAY either discard or buffer the packet for later processing and MUST attempt to process the remaining packets."
+        verify(processor).processPacket(argThat(packet -> packet instanceof InitialPacket), any(PacketMetaData.class));
+    }
+    // endregion
 }

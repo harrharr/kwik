@@ -320,5 +320,19 @@ public abstract class LongHeaderPacket extends QuicPacket {
     }
 
     protected abstract void parseAdditionalFields(ByteBuffer buffer) throws InvalidPacketException;
+
+    /**
+     * Skips a long header packet in the buffer, i.e. moves the position to the start of the next packet.
+     * @param buffer  buffer positioned at the start of the packet; after return, positioned at the start of the next packet
+     * @throws InvalidPacketException  if the length field exceeds the remaining bytes in the buffer
+     */
+    public void skipPacket(ByteBuffer buffer) throws InvalidPacketException {
+        int length = parseHeader(buffer);
+        if (length > buffer.remaining()) {
+            // Length field exceeds the datagram, so the packet is invalid and the start of a next packet unknown.
+            throw new InvalidPacketException();
+        }
+        buffer.position(buffer.position() + length);
+    }
 }
 

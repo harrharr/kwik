@@ -139,9 +139,18 @@ public abstract class PacketParser {
         data.reset();
 
         if (packet.getEncryptionLevel() != null) {
-            Aead aead = getAead(packet);
-            long largestPN = packet.getPnSpace() != null? largestPacketNumber[packet.getPnSpace().ordinal()]: 0;
-            packet.parse(data, aead, largestPN, log, cidLength);
+            try {
+                Aead aead = getAead(packet);
+                long largestPN = packet.getPnSpace() != null? largestPacketNumber[packet.getPnSpace().ordinal()]: 0;
+                packet.parse(data, aead, largestPN, log, cidLength);
+            }
+            catch (MissingKeysException missingKeys) {
+                if (packet instanceof LongHeaderPacket) {
+                    data.reset();
+                    ((LongHeaderPacket) packet).skipPacket(data);
+                }
+                throw missingKeys;
+            }
         }
         else {
             // Packet has no encryption level, i.e. a VersionNegotiationPacket
