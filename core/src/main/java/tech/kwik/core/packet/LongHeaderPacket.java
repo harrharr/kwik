@@ -221,6 +221,24 @@ public abstract class LongHeaderPacket extends QuicPacket {
     @Override
     public void parse(ByteBuffer buffer, Aead aead, long largestPacketNumber, Logger log, int sourceConnectionIdLength) throws DecryptionException, InvalidPacketException, TransportError {
         int packetStartPosition = buffer.position();
+        int length = parseHeader(buffer);
+        byte flags = buffer.get(packetStartPosition);
+
+        try {
+            parsePacketNumberAndPayload(buffer, packetStartPosition, flags, length, aead, largestPacketNumber, log);
+        }
+        finally {
+            packetSize = buffer.position() - packetStartPosition;
+        }
+    }
+
+    /**
+     * Parses the long header up to and including the Length field.
+     * @param buffer  buffer positioned at the start of the packet; after return, positioned at the packet number field
+     * @return  the value of the Length field, i.e. the length of the remainder of the packet (packet number and payload)
+     * @throws InvalidPacketException
+     */
+    private int parseHeader(ByteBuffer buffer) throws InvalidPacketException {
         if (buffer.remaining() < MIN_PACKET_LENGTH) {
             throw new InvalidPacketException();
         }
@@ -275,13 +293,7 @@ public abstract class LongHeaderPacket extends QuicPacket {
             //  prior to discovering an error, or fully revert any changes made during that processing."
             throw new InvalidPacketException();
         }
-
-        try {
-            parsePacketNumberAndPayload(buffer, packetStartPosition, flags, length, aead, largestPacketNumber, log);
-        }
-        finally {
-            packetSize = buffer.position() - packetStartPosition;
-        }
+        return length;
     }
 
     @Override
