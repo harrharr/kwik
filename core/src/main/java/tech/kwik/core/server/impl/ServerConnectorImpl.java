@@ -128,14 +128,14 @@ public class ServerConnectorImpl implements ServerConnector {
     }
 
     private ServerConnectorImpl(DatagramSocket socket, InputStream certificateFile, InputStream certificateKeyFile, List<QuicConnection.QuicVersion> supportedVersions, ServerConnectionConfig configuration, Logger log) throws Exception {
-        this(socket, new TlsServerEngineFactory(certificateFile, certificateKeyFile), supportedVersions, configuration, List.of(), DEFAULT_HANDSHAKE_TIMEOUT, AbstractReceiver.DEFAULT_QUEUE_CAPACITY, log);
+        this(socket, new TlsServerEngineFactory(certificateFile, certificateKeyFile), supportedVersions, configuration, List.of(), DEFAULT_HANDSHAKE_TIMEOUT, AbstractReceiver.DEFAULT_QUEUE_CAPACITY, ServerConnectionThread.DEFAULT_QUEUE_CAPACITY, log);
     }
 
     private ServerConnectorImpl(DatagramSocket socket, KeyStore keyStore, String alias, char[] keyPassword, String ecCurve, List<QuicConnection.QuicVersion> supportedVersions, ServerConnectionConfig configuration, Logger log) throws Exception {
-        this(socket, new TlsServerEngineFactory(keyStore, alias, keyPassword, ecCurve), supportedVersions, configuration, List.of(), DEFAULT_HANDSHAKE_TIMEOUT, AbstractReceiver.DEFAULT_QUEUE_CAPACITY, log);
+        this(socket, new TlsServerEngineFactory(keyStore, alias, keyPassword, ecCurve), supportedVersions, configuration, List.of(), DEFAULT_HANDSHAKE_TIMEOUT, AbstractReceiver.DEFAULT_QUEUE_CAPACITY, ServerConnectionThread.DEFAULT_QUEUE_CAPACITY, log);
     }
 
-    private ServerConnectorImpl(DatagramSocket socket, TlsServerEngineFactory tlsEngineFactory, List<QuicConnection.QuicVersion> supportedVersions, ServerConnectionConfig configuration, List<TlsConstants.NamedGroup> supportedGroups, Duration handshakeTimeout, int receiveQueueCapacity, Logger log) {
+    private ServerConnectorImpl(DatagramSocket socket, TlsServerEngineFactory tlsEngineFactory, List<QuicConnection.QuicVersion> supportedVersions, ServerConnectionConfig configuration, List<TlsConstants.NamedGroup> supportedGroups, Duration handshakeTimeout, int receiveQueueCapacity, int connectionReceiveQueueCapacity, Logger log) {
         this.serverSocket = socket;
         this.tlsEngineFactory = tlsEngineFactory;
         this.supportedVersions = supportedVersions;
@@ -147,7 +147,7 @@ public class ServerConnectorImpl implements ServerConnector {
         applicationProtocolRegistry = new ApplicationProtocolRegistry();
         connectionRegistry = new ServerConnectionRegistryImpl(log);
         serverConnectionFactory = new ServerConnectionFactory(serverSocket, tlsEngineFactory,
-                configuration, supportedGroups, handshakeTimeout, applicationProtocolRegistry, connectionRegistry, this::closed, log);
+                configuration, supportedGroups, handshakeTimeout, connectionReceiveQueueCapacity, applicationProtocolRegistry, connectionRegistry, this::closed, log);
 
         supportedVersionIds = supportedVersions.stream()
                 .map(Version::of)
@@ -561,6 +561,7 @@ public class ServerConnectorImpl implements ServerConnector {
         private List<TlsConstants.NamedGroup> supportedGroups = List.of();
         private Duration handshakeTimeout = DEFAULT_HANDSHAKE_TIMEOUT;
         private int receiveQueueCapacity = AbstractReceiver.DEFAULT_QUEUE_CAPACITY;
+        private int connectionReceiveQueueCapacity = ServerConnectionThread.DEFAULT_QUEUE_CAPACITY;
 
         @Override
         public ServerConnector.Builder withPort(int port) {
@@ -658,6 +659,15 @@ public class ServerConnectorImpl implements ServerConnector {
         }
 
         @Override
+        public ServerConnector.Builder withConnectionReceiveQueueCapacity(int capacity) {
+            if (capacity <= 0) {
+                throw new IllegalArgumentException("Connection receive queue capacity must be positive");
+            }
+            this.connectionReceiveQueueCapacity = capacity;
+            return this;
+        }
+
+        @Override
         public ServerConnector.Builder withLogger(Logger log) {
             this.log = log;
             return this;
@@ -685,7 +695,7 @@ public class ServerConnectorImpl implements ServerConnector {
                 else {
                     tlsEngineFactory = new TlsServerEngineFactory(certificateFile, certificateKeyFile);
                 }
-                return new ServerConnectorImpl(socket, tlsEngineFactory, supportedVersions, configuration, supportedGroups, handshakeTimeout, receiveQueueCapacity, log);
+                return new ServerConnectorImpl(socket, tlsEngineFactory, supportedVersions, configuration, supportedGroups, handshakeTimeout, receiveQueueCapacity, connectionReceiveQueueCapacity, log);
             }
             catch (IOException e) {
                 // Impossible, exception is never thrown by TlsServerEngineFactory constructor.

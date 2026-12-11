@@ -406,6 +406,14 @@ class ServerConnectorImplTest {
         assertThatThrownBy(() -> ServerConnector.builder().withReceiveQueueCapacity(-1))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void connectionReceiveQueueCapacityMustBePositive() {
+        assertThatThrownBy(() -> ServerConnector.builder().withConnectionReceiveQueueCapacity(0))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> ServerConnector.builder().withConnectionReceiveQueueCapacity(-1))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
     //endregion
 
     //region helper methods

@@ -30,6 +30,8 @@ import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -104,6 +106,37 @@ class ServerConnectionThreadTest {
         verify(parser, timeout(1000)).parseAndProcessPackets(any(), any(PacketMetaData.class));
         assertThat(antiAmplificationLimit.get()).isZero();
     }
+
+    //region queue capacity
+    @Test
+    void whenQueueIsFullReceivedDatagramsShouldBeDropped() throws Exception {
+        // Given
+        CountDownLatch processingStarted = new CountDownLatch(1);
+        CountDownLatch continueProcessing = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            processingStarted.countDown();
+            continueProcessing.await();
+            return null;
+        }).when(parser).parseAndProcessPackets(any(), any(PacketMetaData.class));
+
+        InetSocketAddress clientAddress = new InetSocketAddress(54221);
+        PacketMetaData metaData = new PacketMetaData(Instant.now(), clientAddress, 10, 1207);
+        serverConnectionThread = new ServerConnectionThread(serverConnection, List.of(), ByteBuffer.allocate(0), metaData, 2, mock(Logger.class));
+
+        // When
+        serverConnectionThread.parsePackets(11, Instant.now(), ByteBuffer.allocate(71), clientAddress);
+        assertThat(processingStarted.await(1, TimeUnit.SECONDS)).isTrue();
+        // While the first datagram is being processed, the queue can hold 2 more
+        for (int i = 0; i < 4; i++) {
+            serverConnectionThread.parsePackets(12 + i, Instant.now(), ByteBuffer.allocate(71), clientAddress);
+        }
+        continueProcessing.countDown();
+
+        // Then
+        verify(parser, timeout(1000).times(3)).parseAndProcessPackets(any(), any(PacketMetaData.class));
+        verify(parser, after(200).times(3)).parseAndProcessPackets(any(), any(PacketMetaData.class));
+    }
+    //endregion
 
     private void stubAntiAmplificationLimitWith(AtomicInteger antiAmplificationLimit) {
         doAnswer(invocation -> {

@@ -55,6 +55,7 @@ public class ServerConnectionFactory {
     private final ServerConnectionConfig configuration;
     private final List<TlsConstants.NamedGroup> supportedGroups;
     private final Duration handshakeTimeout;
+    private final int connectionReceiveQueueCapacity;
 
     public ServerConnectionFactory(DatagramSocket serverSocket, TlsServerEngineFactory tlsServerEngineFactory,
                                    ServerConnectionConfig configuration, ApplicationProtocolRegistry applicationProtocolRegistry,
@@ -83,6 +84,21 @@ public class ServerConnectionFactory {
                                    Duration handshakeTimeout, ApplicationProtocolRegistry applicationProtocolRegistry,
                                    ServerConnectionRegistry connectionRegistry, Consumer<ServerConnectionImpl> closeCallback, Logger log)
     {
+        this(serverSocket, tlsServerEngineFactory, configuration, supportedGroups, handshakeTimeout, ServerConnectionThread.DEFAULT_QUEUE_CAPACITY,
+                applicationProtocolRegistry, connectionRegistry, closeCallback, log);
+    }
+
+    /**
+     * @param supportedGroups                 the named groups accepted for key exchange; when empty, all available groups are accepted
+     * @param handshakeTimeout                maximum duration of the handshake, after which the connection is silently dropped
+     * @param connectionReceiveQueueCapacity  maximum number of received datagrams per connection waiting to be processed
+     */
+    public ServerConnectionFactory(DatagramSocket serverSocket, TlsServerEngineFactory tlsServerEngineFactory,
+                                   ServerConnectionConfig configuration, List<TlsConstants.NamedGroup> supportedGroups,
+                                   Duration handshakeTimeout, int connectionReceiveQueueCapacity,
+                                   ApplicationProtocolRegistry applicationProtocolRegistry,
+                                   ServerConnectionRegistry connectionRegistry, Consumer<ServerConnectionImpl> closeCallback, Logger log)
+    {
         if (configuration.connectionIdLength() > MAXIMUM_CONNECTION_ID_LENGTH || configuration.connectionIdLength() < MINIMUM_CONNECTION_ID_LENGTH) {
             throw new IllegalArgumentException();
         }
@@ -90,6 +106,7 @@ public class ServerConnectionFactory {
         this.configuration = configuration;
         this.supportedGroups = supportedGroups;
         this.handshakeTimeout = Objects.requireNonNull(handshakeTimeout);
+        this.connectionReceiveQueueCapacity = connectionReceiveQueueCapacity;
         this.applicationProtocolRegistry = applicationProtocolRegistry;
         this.connectionRegistry = connectionRegistry;
         this.closeCallback = closeCallback;
@@ -119,6 +136,6 @@ public class ServerConnectionFactory {
     }
 
     public ServerConnectionProxy createServerConnectionProxy(ServerConnectionImpl connection, List<InitialPacket> initialPackets, ByteBuffer data, PacketMetaData metaData) {
-        return new ServerConnectionThread(connection, initialPackets, data, metaData, log);
+        return new ServerConnectionThread(connection, initialPackets, data, metaData, connectionReceiveQueueCapacity, log);
     }
 }

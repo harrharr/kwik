@@ -38,6 +38,8 @@ import java.util.function.Consumer;
  */
 public class ServerConnectionThread implements ServerConnectionProxy {
 
+    public static final int DEFAULT_QUEUE_CAPACITY = 64;  // * 1500 => 96 KB of datagrams waiting to be processed
+
     private final ServerConnectionImpl serverConnection;
     private final BlockingQueue<ReceivedDatagram> queue;
     private final Thread connectionReceiverThread;
@@ -48,13 +50,21 @@ public class ServerConnectionThread implements ServerConnectionProxy {
 
 
     public ServerConnectionThread(ServerConnectionImpl serverConnection, List<InitialPacket> firstInitialPackets, ByteBuffer remainingDatagramData, PacketMetaData initialPacketMetaData, Logger log) {
+        this(serverConnection, firstInitialPackets, remainingDatagramData, initialPacketMetaData, DEFAULT_QUEUE_CAPACITY, log);
+    }
+
+    /**
+     * @param queueCapacity  the maximum number of received datagrams waiting to be processed; when the queue is full,
+     *                       newly received datagrams are dropped
+     */
+    public ServerConnectionThread(ServerConnectionImpl serverConnection, List<InitialPacket> firstInitialPackets, ByteBuffer remainingDatagramData, PacketMetaData initialPacketMetaData, int queueCapacity, Logger log) {
         this.serverConnection = serverConnection;
         this.firstInitialPackets = firstInitialPackets != null? firstInitialPackets: List.of();
         this.data = remainingDatagramData;
         this.firstInitialPacketMetaData = initialPacketMetaData;
         this.log = log;
 
-        queue = new LinkedBlockingQueue<>();
+        queue = new LinkedBlockingQueue<>(queueCapacity);
         String threadId = "receiver-" + Bytes.bytesToHex(serverConnection.getOriginalDestinationConnectionId());
         connectionReceiverThread = new Thread(this::process, threadId);
         connectionReceiverThread.start();
@@ -67,7 +77,8 @@ public class ServerConnectionThread implements ServerConnectionProxy {
 
     @Override
     public void parsePackets(int datagramNumber, Instant timeReceived, ByteBuffer data, InetSocketAddress sourceAddress) {
-        queue.add(new ReceivedDatagram(datagramNumber, timeReceived, data, sourceAddress));
+        // When the queue is full, the datagram is dropped, which is no different from datagram loss in the network.
+        queue.offer(new ReceivedDatagram(datagramNumber, timeReceived, data, sourceAddress));
     }
 
     @Override

@@ -131,6 +131,16 @@ public interface ServerConnector extends AutoCloseable {
          */
         Builder withReceiveQueueCapacity(int capacity);
 
+        /**
+         * Sets the capacity of the per-connection queue that holds received datagrams until the connection processes
+         * them. When the queue of a connection is full, newly received datagrams for that connection are dropped.
+         * If this method is not called, the default capacity of 64 datagrams is used.
+         * @param capacity  the maximum number of datagrams in the receive queue of each connection, must be positive
+         * @return  the builder
+         * @throws IllegalArgumentException  if the capacity is not positive
+         */
+        Builder withConnectionReceiveQueueCapacity(int capacity);
+
         Builder withLogger(Logger log);
 
         /**
