@@ -44,11 +44,13 @@ import tech.kwik.core.server.ApplicationProtocolConnectionFactory;
 import tech.kwik.core.server.ServerConnectionConfig;
 import tech.kwik.core.server.ServerConnectionFactory;
 import tech.kwik.core.server.ServerConnector;
+import tech.kwik.core.server.impl.jmx.ServerConnectorStatistics;
 import tech.kwik.core.util.Bytes;
 import tech.kwik.core.util.MemoryWatcher;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.management.ManagementFactory;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
@@ -62,6 +64,9 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
+import javax.management.JMException;
+import javax.management.MBeanServer;
+import javax.management.ObjectName;
 
 import static tech.kwik.core.common.EncryptionLevel.Initial;
 
@@ -90,6 +95,7 @@ public class ServerConnectorImpl implements ServerConnector {
     private volatile boolean acceptingNewConnections;
     private final Thread serverReceiveLoop;
     private volatile boolean closing;
+    private volatile ObjectName statisticsMBeanName;
 
     /**
      * @deprecated use {@link ServerConnector.Builder} instead
@@ -197,8 +203,36 @@ public class ServerConnectorImpl implements ServerConnector {
         receiver.start();
 
         serverReceiveLoop.start();
+        registerStatisticsMBean();
         log.info("Kwik server connector started on port " + serverSocket.getLocalPort() + "; supported application protocols: "
                 + applicationProtocolRegistry.getRegisteredApplicationProtocols());
+    }
+
+    private void registerStatisticsMBean() {
+        try {
+            ObjectName name = new ObjectName("tech.kwik:type=ServerConnector,port=" + serverSocket.getLocalPort());
+            ManagementFactory.getPlatformMBeanServer().registerMBean(new ServerConnectorStatistics(receiver), name);
+            statisticsMBeanName = name;
+        }
+        catch (JMException e) {
+            log.warn("Failed to register server connector statistics MBean: " + e);
+        }
+    }
+
+    private void unregisterStatisticsMBean() {
+        ObjectName name = statisticsMBeanName;
+        if (name != null) {
+            statisticsMBeanName = null;
+            try {
+                MBeanServer mBeanServer = ManagementFactory.getPlatformMBeanServer();
+                if (mBeanServer.isRegistered(name)) {
+                    mBeanServer.unregisterMBean(name);
+                }
+            }
+            catch (JMException e) {
+                log.warn("Failed to unregister server connector statistics MBean: " + e);
+            }
+        }
     }
 
     public void stopAcceptingNewConnections() {
@@ -489,6 +523,7 @@ public class ServerConnectorImpl implements ServerConnector {
         tlsEngineFactory.dispose();
         sharedExecutor.shutdown();
         sharedScheduledExecutor.shutdown();
+        unregisterStatisticsMBean();
     }
 
 
