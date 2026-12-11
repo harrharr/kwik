@@ -20,12 +20,16 @@ package tech.kwik.core.server.impl.jmx;
 
 import tech.kwik.core.receive.Receiver;
 
+import java.util.function.IntSupplier;
+
 public class ServerConnectorStatistics implements ServerConnectorStatisticsMBean {
 
     private final Receiver receiver;
+    private final IntSupplier connectionDroppedPacketsCount;
 
-    public ServerConnectorStatistics(Receiver receiver) {
+    public ServerConnectorStatistics(Receiver receiver, IntSupplier connectionDroppedPacketsCount) {
         this.receiver = receiver;
+        this.connectionDroppedPacketsCount = connectionDroppedPacketsCount;
     }
 
     @Override
@@ -36,5 +40,10 @@ public class ServerConnectorStatistics implements ServerConnectorStatisticsMBean
     @Override
     public int getReceiveQueueSize() {
         return receiver.getQueueSize();
+    }
+
+    @Override
+    public int getConnectionDroppedPacketsCount() {
+        return connectionDroppedPacketsCount.getAsInt();
     }
 }

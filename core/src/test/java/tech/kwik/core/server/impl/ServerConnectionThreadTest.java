@@ -109,7 +109,7 @@ class ServerConnectionThreadTest {
 
     //region queue capacity
     @Test
-    void whenQueueIsFullReceivedDatagramsShouldBeDropped() throws Exception {
+    void whenQueueIsFullReceivedDatagramsShouldBeDroppedAndReported() throws Exception {
         // Given
         CountDownLatch processingStarted = new CountDownLatch(1);
         CountDownLatch continueProcessing = new CountDownLatch(1);
@@ -121,7 +121,8 @@ class ServerConnectionThreadTest {
 
         InetSocketAddress clientAddress = new InetSocketAddress(54221);
         PacketMetaData metaData = new PacketMetaData(Instant.now(), clientAddress, 10, 1207);
-        serverConnectionThread = new ServerConnectionThread(serverConnection, List.of(), ByteBuffer.allocate(0), metaData, 2, mock(Logger.class));
+        AtomicInteger droppedCount = new AtomicInteger();
+        serverConnectionThread = new ServerConnectionThread(serverConnection, List.of(), ByteBuffer.allocate(0), metaData, 2, droppedCount::incrementAndGet, mock(Logger.class));
 
         // When
         serverConnectionThread.parsePackets(11, Instant.now(), ByteBuffer.allocate(71), clientAddress);
@@ -133,6 +134,7 @@ class ServerConnectionThreadTest {
         continueProcessing.countDown();
 
         // Then
+        assertThat(droppedCount.get()).isEqualTo(2);
         verify(parser, timeout(1000).times(3)).parseAndProcessPackets(any(), any(PacketMetaData.class));
         verify(parser, after(200).times(3)).parseAndProcessPackets(any(), any(PacketMetaData.class));
     }

@@ -46,22 +46,26 @@ public class ServerConnectionThread implements ServerConnectionProxy {
     private final List<InitialPacket> firstInitialPackets;
     private final ByteBuffer data;
     private final PacketMetaData firstInitialPacketMetaData;
+    private final Runnable datagramDroppedCallback;
     private final Logger log;
 
 
     public ServerConnectionThread(ServerConnectionImpl serverConnection, List<InitialPacket> firstInitialPackets, ByteBuffer remainingDatagramData, PacketMetaData initialPacketMetaData, Logger log) {
-        this(serverConnection, firstInitialPackets, remainingDatagramData, initialPacketMetaData, DEFAULT_QUEUE_CAPACITY, log);
+        this(serverConnection, firstInitialPackets, remainingDatagramData, initialPacketMetaData, DEFAULT_QUEUE_CAPACITY, () -> {}, log);
     }
 
     /**
      * @param queueCapacity  the maximum number of received datagrams waiting to be processed; when the queue is full,
      *                       newly received datagrams are dropped
+     * @param datagramDroppedCallback  called for each datagram that is dropped because the queue is full
      */
-    public ServerConnectionThread(ServerConnectionImpl serverConnection, List<InitialPacket> firstInitialPackets, ByteBuffer remainingDatagramData, PacketMetaData initialPacketMetaData, int queueCapacity, Logger log) {
+    public ServerConnectionThread(ServerConnectionImpl serverConnection, List<InitialPacket> firstInitialPackets, ByteBuffer remainingDatagramData, PacketMetaData initialPacketMetaData,
+                                  int queueCapacity, Runnable datagramDroppedCallback, Logger log) {
         this.serverConnection = serverConnection;
         this.firstInitialPackets = firstInitialPackets != null? firstInitialPackets: List.of();
         this.data = remainingDatagramData;
         this.firstInitialPacketMetaData = initialPacketMetaData;
+        this.datagramDroppedCallback = datagramDroppedCallback;
         this.log = log;
 
         queue = new LinkedBlockingQueue<>(queueCapacity);
@@ -78,7 +82,10 @@ public class ServerConnectionThread implements ServerConnectionProxy {
     @Override
     public void parsePackets(int datagramNumber, Instant timeReceived, ByteBuffer data, InetSocketAddress sourceAddress) {
         // When the queue is full, the datagram is dropped, which is no different from datagram loss in the network.
-        queue.offer(new ReceivedDatagram(datagramNumber, timeReceived, data, sourceAddress));
+        boolean added = queue.offer(new ReceivedDatagram(datagramNumber, timeReceived, data, sourceAddress));
+        if (!added) {
+            datagramDroppedCallback.run();
+        }
     }
 
     @Override

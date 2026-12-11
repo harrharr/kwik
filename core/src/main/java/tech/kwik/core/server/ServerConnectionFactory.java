@@ -56,6 +56,7 @@ public class ServerConnectionFactory {
     private final List<TlsConstants.NamedGroup> supportedGroups;
     private final Duration handshakeTimeout;
     private final int connectionReceiveQueueCapacity;
+    private final Runnable connectionDatagramDroppedCallback;
 
     public ServerConnectionFactory(DatagramSocket serverSocket, TlsServerEngineFactory tlsServerEngineFactory,
                                    ServerConnectionConfig configuration, ApplicationProtocolRegistry applicationProtocolRegistry,
@@ -84,7 +85,7 @@ public class ServerConnectionFactory {
                                    Duration handshakeTimeout, ApplicationProtocolRegistry applicationProtocolRegistry,
                                    ServerConnectionRegistry connectionRegistry, Consumer<ServerConnectionImpl> closeCallback, Logger log)
     {
-        this(serverSocket, tlsServerEngineFactory, configuration, supportedGroups, handshakeTimeout, ServerConnectionThread.DEFAULT_QUEUE_CAPACITY,
+        this(serverSocket, tlsServerEngineFactory, configuration, supportedGroups, handshakeTimeout, ServerConnectionThread.DEFAULT_QUEUE_CAPACITY, () -> {},
                 applicationProtocolRegistry, connectionRegistry, closeCallback, log);
     }
 
@@ -92,10 +93,11 @@ public class ServerConnectionFactory {
      * @param supportedGroups                 the named groups accepted for key exchange; when empty, all available groups are accepted
      * @param handshakeTimeout                maximum duration of the handshake, after which the connection is silently dropped
      * @param connectionReceiveQueueCapacity  maximum number of received datagrams per connection waiting to be processed
+     * @param connectionDatagramDroppedCallback  called for each datagram that is dropped because the receive queue of a connection is full
      */
     public ServerConnectionFactory(DatagramSocket serverSocket, TlsServerEngineFactory tlsServerEngineFactory,
                                    ServerConnectionConfig configuration, List<TlsConstants.NamedGroup> supportedGroups,
-                                   Duration handshakeTimeout, int connectionReceiveQueueCapacity,
+                                   Duration handshakeTimeout, int connectionReceiveQueueCapacity, Runnable connectionDatagramDroppedCallback,
                                    ApplicationProtocolRegistry applicationProtocolRegistry,
                                    ServerConnectionRegistry connectionRegistry, Consumer<ServerConnectionImpl> closeCallback, Logger log)
     {
@@ -107,6 +109,7 @@ public class ServerConnectionFactory {
         this.supportedGroups = supportedGroups;
         this.handshakeTimeout = Objects.requireNonNull(handshakeTimeout);
         this.connectionReceiveQueueCapacity = connectionReceiveQueueCapacity;
+        this.connectionDatagramDroppedCallback = Objects.requireNonNull(connectionDatagramDroppedCallback);
         this.applicationProtocolRegistry = applicationProtocolRegistry;
         this.connectionRegistry = connectionRegistry;
         this.closeCallback = closeCallback;
@@ -136,6 +139,6 @@ public class ServerConnectionFactory {
     }
 
     public ServerConnectionProxy createServerConnectionProxy(ServerConnectionImpl connection, List<InitialPacket> initialPackets, ByteBuffer data, PacketMetaData metaData) {
-        return new ServerConnectionThread(connection, initialPackets, data, metaData, connectionReceiveQueueCapacity, log);
+        return new ServerConnectionThread(connection, initialPackets, data, metaData, connectionReceiveQueueCapacity, connectionDatagramDroppedCallback, log);
     }
 }

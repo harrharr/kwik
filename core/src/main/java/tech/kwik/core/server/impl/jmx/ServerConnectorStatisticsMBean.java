@@ -32,4 +32,10 @@ public interface ServerConnectorStatisticsMBean {
      * @return the number of received packets currently in the receive queue, waiting to be processed
      */
     int getReceiveQueueSize();
+
+    /**
+     * @return the total number of received packets, over all connections, that were dropped because the receive queue
+     * of the connection was full
+     */
+    int getConnectionDroppedPacketsCount();
 }

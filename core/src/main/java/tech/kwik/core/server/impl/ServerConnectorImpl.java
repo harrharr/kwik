@@ -63,6 +63,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import javax.management.JMException;
 import javax.management.MBeanServer;
@@ -79,6 +80,7 @@ public class ServerConnectorImpl implements ServerConnector {
     public static final Duration DEFAULT_HANDSHAKE_TIMEOUT = Duration.ofSeconds(30);
 
     private final Receiver receiver;
+    private final AtomicInteger connectionDroppedPacketsCounter = new AtomicInteger();
     private final Logger log;
     private final List<QuicConnection.QuicVersion> supportedVersions;
     private final List<Integer> supportedVersionIds;
@@ -147,7 +149,7 @@ public class ServerConnectorImpl implements ServerConnector {
         applicationProtocolRegistry = new ApplicationProtocolRegistry();
         connectionRegistry = new ServerConnectionRegistryImpl(log);
         serverConnectionFactory = new ServerConnectionFactory(serverSocket, tlsEngineFactory,
-                configuration, supportedGroups, handshakeTimeout, connectionReceiveQueueCapacity, applicationProtocolRegistry, connectionRegistry, this::closed, log);
+                configuration, supportedGroups, handshakeTimeout, connectionReceiveQueueCapacity, connectionDroppedPacketsCounter::incrementAndGet, applicationProtocolRegistry, connectionRegistry, this::closed, log);
 
         supportedVersionIds = supportedVersions.stream()
                 .map(Version::of)
@@ -211,7 +213,7 @@ public class ServerConnectorImpl implements ServerConnector {
     private void registerStatisticsMBean() {
         try {
             ObjectName name = new ObjectName("tech.kwik:type=ServerConnector,port=" + serverSocket.getLocalPort());
-            ManagementFactory.getPlatformMBeanServer().registerMBean(new ServerConnectorStatistics(receiver), name);
+            ManagementFactory.getPlatformMBeanServer().registerMBean(new ServerConnectorStatistics(receiver, connectionDroppedPacketsCounter::get), name);
             statisticsMBeanName = name;
         }
         catch (JMException e) {
