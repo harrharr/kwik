@@ -32,4 +32,14 @@ public interface Receiver {
     RawPacket get(int timeout) throws InterruptedException;
 
     boolean hasMore();
+
+    /**
+     * Returns the number of received packets that were dropped because the receive queue was full.
+     */
+    int getDroppedPacketsCount();
+
+    /**
+     * Returns the number of received packets currently in the receive queue, waiting to be processed.
+     */
+    int getQueueSize();
 }

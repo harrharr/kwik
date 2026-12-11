@@ -121,6 +121,16 @@ public interface ServerConnector extends AutoCloseable {
          */
         Builder withHandshakeTimeout(Duration timeout);
 
+        /**
+         * Sets the capacity of the queue that holds received datagrams until the server connector processes them.
+         * When the queue is full, newly received datagrams are dropped. If this method is not called, the default
+         * capacity of 1024 datagrams is used.
+         * @param capacity  the maximum number of datagrams in the receive queue, must be positive
+         * @return  the builder
+         * @throws IllegalArgumentException  if the capacity is not positive
+         */
+        Builder withReceiveQueueCapacity(int capacity);
+
         Builder withLogger(Logger log);
 
         /**

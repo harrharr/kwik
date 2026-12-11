@@ -398,6 +398,16 @@ class ServerConnectorImplTest {
     }
     //endregion
 
+    //region receive queue capacity
+    @Test
+    void receiveQueueCapacityMustBePositive() {
+        assertThatThrownBy(() -> ServerConnector.builder().withReceiveQueueCapacity(0))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> ServerConnector.builder().withReceiveQueueCapacity(-1))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+    //endregion
+
     //region helper methods
     private ByteBuffer toByteBuffer(String hexData) {
         return ByteBuffer.wrap(ByteUtils.hexToBytes(hexData.replace(" ", "")));

@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -41,18 +42,25 @@ import static tech.kwik.core.common.KwikConstants.MAX_SUPPORTED_PACKET_SIZE;
  */
 public abstract class AbstractReceiver implements Receiver {
 
+    public static final int DEFAULT_QUEUE_CAPACITY = 1024;
+
     protected final Logger log;
     private final Predicate<DatagramPacket> packetFilter;
     protected final Consumer<Throwable> abortCallback;
     protected final BlockingQueue<RawPacket> receivedPacketsQueue;
     protected volatile boolean isClosing;
+    private AtomicInteger droppedPacketsCounter = new AtomicInteger(0);
 
     public AbstractReceiver(Logger log, Predicate<DatagramPacket> packetFilter, Consumer<Throwable> abortCallback) {
+        this(log, packetFilter, abortCallback, DEFAULT_QUEUE_CAPACITY);
+    }
+
+    public AbstractReceiver(Logger log, Predicate<DatagramPacket> packetFilter, Consumer<Throwable> abortCallback, int queueCapacity) {
         this.log = log;
         this.packetFilter = packetFilter;
         this.abortCallback = abortCallback;
 
-        receivedPacketsQueue = new LinkedBlockingQueue<>();
+        receivedPacketsQueue = new LinkedBlockingQueue<>(queueCapacity);
     }
 
     @Override
@@ -76,6 +84,16 @@ public abstract class AbstractReceiver implements Receiver {
         return !receivedPacketsQueue.isEmpty();
     }
 
+    @Override
+    public int getDroppedPacketsCount() {
+        return droppedPacketsCounter.get();
+    }
+
+    @Override
+    public int getQueueSize() {
+        return receivedPacketsQueue.size();
+    }
+
     protected void runSocketReceiveLoop(DatagramSocket socket) {
         log.info("Start listen loop on port " + socket.getLocalPort());
 
@@ -89,7 +107,10 @@ public abstract class AbstractReceiver implements Receiver {
                     if (packetFilter.test(receivedPacket)) {
                         Instant timeReceived = Instant.now();
                         RawPacket rawPacket = new RawPacket(receivedPacket, timeReceived, (InetSocketAddress) socket.getLocalSocketAddress());
-                        receivedPacketsQueue.add(rawPacket);
+                        boolean added = receivedPacketsQueue.offer(rawPacket);
+                        if (!added) {
+                            droppedPacketsCounter.incrementAndGet();
+                        }
                     }
                 }
                 catch (SocketTimeoutException timeout) {
