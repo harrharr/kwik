@@ -416,7 +416,93 @@ class ServerConnectorImplTest {
     }
     //endregion
 
+    //region average connection queue size
+    @Test
+    void averageConnectionQueueSizeShouldBeZeroWhenThereAreNoConnections() {
+        assertThat(server.getAverageConnectionQueueSize()).isEqualTo(0.0);
+    }
+
+    @Test
+    void averageConnectionQueueSizeShouldCountEachConnectionThreadOnce() throws Exception {
+        // Given
+        ServerConnectionRegistryImpl connectionRegistry = getConnectionRegistry();
+        ServerConnectionThread connection1 = mock(ServerConnectionThread.class);
+        when(connection1.getQueueSize()).thenReturn(1);
+        connectionRegistry.registerConnection(connection1, new byte[] { 1, 1 });
+        connectionRegistry.registerConnection(connection1, new byte[] { 1, 2 });
+
+        ServerConnectionThread connection2 = mock(ServerConnectionThread.class);
+        when(connection2.getQueueSize()).thenReturn(4);
+        connectionRegistry.registerConnection(connection2, new byte[] { 2, 1 });
+
+        // A candidate has no queue, so it should not be counted
+        connectionRegistry.registerConnection(mock(ServerConnectionCandidate.class), new byte[] { 3, 1 });
+
+        // When
+        double average = server.getAverageConnectionQueueSize();
+
+        // Then
+        assertThat(average).isEqualTo(2.5);
+    }
+
+    @Test
+    void computingAverageConnectionQueueSizeShouldDetermineMaxConnectionQueueSize() throws Exception {
+        // Given
+        ServerConnectionRegistryImpl connectionRegistry = getConnectionRegistry();
+        ServerConnectionThread connection1 = mock(ServerConnectionThread.class);
+        when(connection1.getQueueSize()).thenReturn(1);
+        connectionRegistry.registerConnection(connection1, new byte[] { 1, 1 });
+        ServerConnectionThread connection2 = mock(ServerConnectionThread.class);
+        when(connection2.getQueueSize()).thenReturn(4);
+        connectionRegistry.registerConnection(connection2, new byte[] { 2, 1 });
+        assertThat(server.getMaxConnectionQueueSize()).isEqualTo(0);
+
+        // When
+        server.getAverageConnectionQueueSize();
+
+        // Then
+        assertThat(server.getMaxConnectionQueueSize()).isEqualTo(4);
+    }
+
+    @Test
+    void maxConnectionQueueSizeShouldNotDecreaseWhenQueuesShrink() throws Exception {
+        // Given
+        ServerConnectionRegistryImpl connectionRegistry = getConnectionRegistry();
+        ServerConnectionThread connection = mock(ServerConnectionThread.class);
+        when(connection.getQueueSize()).thenReturn(3, 1);
+        connectionRegistry.registerConnection(connection, new byte[] { 1, 1 });
+        server.getAverageConnectionQueueSize();
+
+        // When
+        server.getAverageConnectionQueueSize();
+
+        // Then
+        assertThat(server.getMaxConnectionQueueSize()).isEqualTo(3);
+    }
+
+    @Test
+    void maxConnectionQueueSizeShouldBeRetainedWhenThereAreNoConnectionsAnymore() throws Exception {
+        // Given
+        ServerConnectionRegistryImpl connectionRegistry = getConnectionRegistry();
+        ServerConnectionThread connection = mock(ServerConnectionThread.class);
+        when(connection.getQueueSize()).thenReturn(3);
+        connectionRegistry.registerConnection(connection, new byte[] { 1, 1 });
+        server.getAverageConnectionQueueSize();
+
+        // When
+        connectionRegistry.deregisterConnectionId(new byte[] { 1, 1 });
+        server.getAverageConnectionQueueSize();
+
+        // Then
+        assertThat(server.getMaxConnectionQueueSize()).isEqualTo(3);
+    }
+    //endregion
+
     //region helper methods
+    private ServerConnectionRegistryImpl getConnectionRegistry() throws Exception {
+        return (ServerConnectionRegistryImpl) new FieldReader(server, server.getClass().getDeclaredField("connectionRegistry")).read();
+    }
+
     private ByteBuffer toByteBuffer(String hexData) {
         return ByteBuffer.wrap(ByteUtils.hexToBytes(hexData.replace(" ", "")));
     }

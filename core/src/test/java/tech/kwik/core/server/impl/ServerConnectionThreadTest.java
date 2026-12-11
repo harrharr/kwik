@@ -138,6 +138,32 @@ class ServerConnectionThreadTest {
         verify(parser, timeout(1000).times(3)).parseAndProcessPackets(any(), any(PacketMetaData.class));
         verify(parser, after(200).times(3)).parseAndProcessPackets(any(), any(PacketMetaData.class));
     }
+
+    @Test
+    void queueSizeShouldReflectDatagramsWaitingToBeProcessed() throws Exception {
+        // Given
+        CountDownLatch processingStarted = new CountDownLatch(1);
+        CountDownLatch continueProcessing = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            processingStarted.countDown();
+            continueProcessing.await();
+            return null;
+        }).when(parser).parseAndProcessPackets(any(), any(PacketMetaData.class));
+
+        InetSocketAddress clientAddress = new InetSocketAddress(54221);
+        PacketMetaData metaData = new PacketMetaData(Instant.now(), clientAddress, 10, 1207);
+        serverConnectionThread = new ServerConnectionThread(serverConnection, List.of(), ByteBuffer.allocate(0), metaData, mock(Logger.class));
+
+        // When
+        serverConnectionThread.parsePackets(11, Instant.now(), ByteBuffer.allocate(71), clientAddress);
+        assertThat(processingStarted.await(1, TimeUnit.SECONDS)).isTrue();
+        serverConnectionThread.parsePackets(12, Instant.now(), ByteBuffer.allocate(71), clientAddress);
+        serverConnectionThread.parsePackets(13, Instant.now(), ByteBuffer.allocate(71), clientAddress);
+
+        // Then
+        assertThat(serverConnectionThread.getQueueSize()).isEqualTo(2);
+        continueProcessing.countDown();
+    }
     //endregion
 
     private void stubAntiAmplificationLimitWith(AtomicInteger antiAmplificationLimit) {

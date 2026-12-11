@@ -48,6 +48,9 @@ import tech.kwik.core.server.impl.jmx.ServerConnectorStatistics;
 import tech.kwik.core.util.Bytes;
 import tech.kwik.core.util.MemoryWatcher;
 
+import javax.management.JMException;
+import javax.management.MBeanServer;
+import javax.management.ObjectName;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.management.ManagementFactory;
@@ -65,9 +68,6 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
-import javax.management.JMException;
-import javax.management.MBeanServer;
-import javax.management.ObjectName;
 
 import static tech.kwik.core.common.EncryptionLevel.Initial;
 
@@ -81,6 +81,7 @@ public class ServerConnectorImpl implements ServerConnector {
 
     private final Receiver receiver;
     private final AtomicInteger connectionDroppedPacketsCounter = new AtomicInteger();
+    private final AtomicInteger maxConnectionQueueSize = new AtomicInteger();
     private final Logger log;
     private final List<QuicConnection.QuicVersion> supportedVersions;
     private final List<Integer> supportedVersionIds;
@@ -213,12 +214,39 @@ public class ServerConnectorImpl implements ServerConnector {
     private void registerStatisticsMBean() {
         try {
             ObjectName name = new ObjectName("tech.kwik:type=ServerConnector,port=" + serverSocket.getLocalPort());
-            ManagementFactory.getPlatformMBeanServer().registerMBean(new ServerConnectorStatistics(receiver, connectionDroppedPacketsCounter::get), name);
+            ManagementFactory.getPlatformMBeanServer().registerMBean(new ServerConnectorStatistics(receiver, connectionDroppedPacketsCounter::get, this::getAverageConnectionQueueSize, this::getMaxConnectionQueueSize), name);
             statisticsMBeanName = name;
         }
         catch (JMException e) {
             log.warn("Failed to register server connector statistics MBean: " + e);
         }
+    }
+
+    /**
+     * Returns the average number of received datagrams waiting to be processed, over all connections that have a
+     * receive queue (i.e. that have a connection thread). Connections that are still a candidate are not included.
+     * As a side effect, the high water mark of the queue size is updated, see {@link #getMaxConnectionQueueSize()}.
+     * @return  the average queue size, or 0 when there are no such connections
+     */
+    double getAverageConnectionQueueSize() {
+        IntSummaryStatistics statistics = connectionRegistry.getAllConnections()
+                .filter(connection -> connection instanceof ServerConnectionThread)
+                .mapToInt(connection -> ((ServerConnectionThread) connection).getQueueSize())
+                .summaryStatistics();
+        if (statistics.getCount() > 0) {
+            maxConnectionQueueSize.accumulateAndGet(statistics.getMax(), Math::max);
+        }
+        return statistics.getAverage();
+    }
+
+    /**
+     * Returns the high water mark of the number of received datagrams waiting to be processed by a single connection.
+     * Queue sizes are only sampled by {@link #getAverageConnectionQueueSize()}, so this is the highest value observed
+     * in any of those calls.
+     * @return  the maximum queue size observed, or 0 when none has been observed yet
+     */
+    int getMaxConnectionQueueSize() {
+        return maxConnectionQueueSize.get();
     }
 
     private void unregisterStatisticsMBean() {

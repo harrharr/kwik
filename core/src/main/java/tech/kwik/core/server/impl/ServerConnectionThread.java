@@ -88,6 +88,13 @@ public class ServerConnectionThread implements ServerConnectionProxy {
         }
     }
 
+    /**
+     * @return the number of received datagrams waiting to be processed
+     */
+    public int getQueueSize() {
+        return queue.size();
+    }
+
     @Override
     public boolean isClosed() {
         return serverConnection.isClosed();

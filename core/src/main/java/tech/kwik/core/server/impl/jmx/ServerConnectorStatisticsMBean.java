@@ -38,4 +38,16 @@ public interface ServerConnectorStatisticsMBean {
      * of the connection was full
      */
     int getConnectionDroppedPacketsCount();
+
+    /**
+     * @return the average number of received packets waiting in the receive queue of a connection, over all current
+     * connections
+     */
+    double getAverageConnectionReceiveQueueSize();
+
+    /**
+     * @return the high water mark of the number of received packets waiting in the receive queue of a single
+     * connection; queue sizes are only sampled when {@link #getAverageConnectionReceiveQueueSize()} is read
+     */
+    int getMaxConnectionReceiveQueueSize();
 }

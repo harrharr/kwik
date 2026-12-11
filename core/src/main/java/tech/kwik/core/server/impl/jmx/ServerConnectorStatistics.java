@@ -20,16 +20,22 @@ package tech.kwik.core.server.impl.jmx;
 
 import tech.kwik.core.receive.Receiver;
 
+import java.util.function.DoubleSupplier;
 import java.util.function.IntSupplier;
 
 public class ServerConnectorStatistics implements ServerConnectorStatisticsMBean {
 
     private final Receiver receiver;
     private final IntSupplier connectionDroppedPacketsCount;
+    private final DoubleSupplier averageConnectionReceiveQueueSize;
+    private final IntSupplier maxConnectionReceiveQueueSize;
 
-    public ServerConnectorStatistics(Receiver receiver, IntSupplier connectionDroppedPacketsCount) {
+    public ServerConnectorStatistics(Receiver receiver, IntSupplier connectionDroppedPacketsCount,
+                                     DoubleSupplier averageConnectionReceiveQueueSize, IntSupplier maxConnectionReceiveQueueSize) {
         this.receiver = receiver;
         this.connectionDroppedPacketsCount = connectionDroppedPacketsCount;
+        this.averageConnectionReceiveQueueSize = averageConnectionReceiveQueueSize;
+        this.maxConnectionReceiveQueueSize = maxConnectionReceiveQueueSize;
     }
 
     @Override
@@ -45,5 +51,15 @@ public class ServerConnectorStatistics implements ServerConnectorStatisticsMBean
     @Override
     public int getConnectionDroppedPacketsCount() {
         return connectionDroppedPacketsCount.getAsInt();
+    }
+
+    @Override
+    public double getAverageConnectionReceiveQueueSize() {
+        return averageConnectionReceiveQueueSize.getAsDouble();
+    }
+
+    @Override
+    public int getMaxConnectionReceiveQueueSize() {
+        return maxConnectionReceiveQueueSize.getAsInt();
     }
 }
