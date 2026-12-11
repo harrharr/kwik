@@ -623,11 +623,18 @@ public class ServerConnectionImpl extends QuicConnectionImpl implements ServerCo
             }
         }
         else {
-            if (getAlternatePath(metaData) == null) {
+            InetSocketAddress alternatePath = getAlternatePath(metaData);
+            if (alternatePath == null) {
                 send(response, f -> {});
             }
+            // https://www.rfc-editor.org/rfc/rfc9000.html#section-9.5
+            // "An endpoint that exhausts available connection IDs cannot (...) respond to probes or attempts by its
+            //  peer to migrate."
+            else if (connectionIdManager.hasConnectionIdForAddress(alternatePath)) {
+                getSender().sendAlternateAddress(response, alternatePath, SendOptions.noPadding());
+            }
             else {
-                getSender().sendAlternateAddress(response, metaData.sourceAddress(), SendOptions.noPadding());
+                log.warn("Cannot respond to path challenge, because no connection ID for address " + alternatePath);
             }
         }
     }

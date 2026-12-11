@@ -816,6 +816,35 @@ class ServerConnectionImplTest {
     }
 
     @Test
+    void whenMigrationIsEnabledPathChallengeFromAlternativeAddressShouldNotBeAnsweredWhenNoUnusedConnectionIdAvailable() throws Exception {
+        // Given
+        System.setProperty("tech.kwik.server.connection-migration.enabled", "true");
+        try {
+            // Client uses non-zero-length connection ID and has not provided any new connection IDs, so the only
+            // connection ID available is the one in use for the current client address.
+            connection = createServerConnection(tlsServerEngineFactory, null, new byte[8], new byte[8], cid -> {});
+        }
+        finally {
+            System.clearProperty("tech.kwik.server.connection-migration.enabled");
+        }
+        Object pathValidator = new FieldReader(connection, connection.getClass().getDeclaredField("pathValidator")).read();
+        FieldSetter.setField(pathValidator, "sender", connection.getSender());
+        when(socketManager.getClientAddress()).thenReturn(new InetSocketAddress(InetAddress.getLoopbackAddress(), 6000));
+        InetSocketAddress alternativeAddress = new InetSocketAddress(InetAddress.getLoopbackAddress(), 6001);
+        int receivedDatagramSize = 1 + 4 + 9 + 16;
+        PacketMetaData metaData = new PacketMetaData(Instant.now(), alternativeAddress, 0, receivedDatagramSize);
+
+        // When
+        PathChallengeFrame pathChallengeFrame = new PathChallengeFrame(Version.getDefault(), new byte[8]);
+        connection.process(pathChallengeFrame, mock(QuicPacket.class), metaData);
+
+        // Then
+        // https://www.rfc-editor.org/rfc/rfc9000.html#section-9.5
+        // "An endpoint that exhausts available connection IDs cannot (...) respond to probes or attempts by its peer to migrate."
+        verify(connection.getSender(), never()).sendAlternateAddress(any(QuicFrame.class), any(InetSocketAddress.class), any());
+    }
+
+    @Test
     void whenMigrationIsEnabledPathChallengeFromClientAddressShouldBeAnswered() throws Exception {
         // Given
         System.setProperty("tech.kwik.server.connection-migration.enabled", "true");
