@@ -37,6 +37,20 @@ public class ZeroRttPacket extends LongHeaderPacket {
     // "0-RTT: 0b10"
     private static int V2_type = 2;
 
+    /**
+     * Checks whether the given flags (first byte of a QUIC packet) and version indicate an 0-RTT packet.
+     * @param flags
+     * @param version
+     * @return
+     */
+    public static boolean isZeroRTT(int flags, int version) {
+        // https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.3
+        // "A 0-RTT packet uses long headers with a type value of 0x01,"
+        return ((flags & 0b1111_0000) == 0b1101_0000 && version == Version.QUIC_version_1.getId()) ||
+                // https://www.rfc-editor.org/rfc/rfc9369.html#section-3.2
+                // "0-RTT: 0b10"
+                ((flags & 0b1111_0000) == 0b1110_0000 && version == Version.QUIC_version_2.getId());
+    }
 
     public static boolean isZeroRTT(int type, Version quicVersion) {
         if (quicVersion.isV2()) {
