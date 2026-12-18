@@ -19,19 +19,21 @@
 package tech.kwik.core.server.impl;
 
 import tech.kwik.core.QuicConnection;
-import tech.kwik.core.QuicConstants;
 import tech.kwik.core.concurrent.DaemonThreadFactory;
 import tech.kwik.core.crypto.Aead;
 import tech.kwik.core.crypto.ConnectionSecrets;
 import tech.kwik.core.crypto.MissingKeysException;
 import tech.kwik.core.frame.ConnectionCloseFrame;
 import tech.kwik.core.frame.QuicFrame;
+import tech.kwik.core.generic.InvalidIntegerEncodingException;
+import tech.kwik.core.generic.VariableLengthInteger;
 import tech.kwik.core.impl.Role;
 import tech.kwik.core.impl.Version;
 import tech.kwik.core.impl.VersionHolder;
 import tech.kwik.core.log.Logger;
 import tech.kwik.core.packet.InitialPacket;
 import tech.kwik.core.packet.QuicPacket;
+import tech.kwik.core.packet.RetryPacket;
 import tech.kwik.core.packet.VersionNegotiationPacket;
 import tech.kwik.core.packet.ZeroRttPacket;
 import tech.kwik.core.server.ServerConnectionConfig;
@@ -50,6 +52,8 @@ import java.util.concurrent.*;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 
+import static tech.kwik.core.QuicConstants.TransportErrorCode.CONNECTION_REFUSED;
+import static tech.kwik.core.QuicConstants.TransportErrorCode.INVALID_TOKEN;
 import static tech.kwik.core.common.EncryptionLevel.Initial;
 
 public class ConnectionCreator {
@@ -128,19 +132,23 @@ public class ConnectionCreator {
 
         if (supportedVersionIds.contains(version)) {
             if (InitialPacket.isInitial(flags, version)) {
-                if (acceptingNewConnections) {
-                    ServerConnectionProxy newConnection = createNewConnection(version, clientAddress, dcid, scid);
-                    newConnection.parsePackets(0, Instant.now(), data, clientAddress);
-                }
-                else if (data.limit() >= 1200) {
-                    log.warn("Server not accepting new connections");
-                    respondToConnectionRefused(version, dcid, scid, clientAddress);
-                }
-                else {
+                if (data.limit() < 1200) {
                     // https://www.rfc-editor.org/rfc/rfc9000.html#section-14.1
                     // "A server MUST discard an Initial packet that is carried in a UDP datagram with a payload that is
                     //  smaller than the smallest allowed maximum datagram size of 1200 bytes."
-                    log.warn("Discarding initial packet smaller than minimum size (server not accepting new connections)");
+                    log.warn("Discarding initial packet smaller than minimum size");
+                    return;
+                }
+
+                if (acceptingNewConnections) {
+                    checkRetryToken(Version.parse(version), clientAddress, data, dcid, scid).ifPresent(tokenCheck -> {
+                        ServerConnectionProxy newConnection = createNewConnection(version, clientAddress, dcid, scid, tokenCheck.validatedOriginalDcid);
+                        newConnection.parsePackets(0, Instant.now(), data, clientAddress);
+                    });
+                }
+                else {
+                    log.warn("Server not accepting new connections");
+                    respondToConnectionRefused(version, dcid, scid, clientAddress);
                 }
             }
             else if (ZeroRttPacket.isZeroRTT(flags, version)) {
@@ -159,12 +167,12 @@ public class ConnectionCreator {
         }
     }
 
-    private ServerConnectionProxy createNewConnection(int version, InetSocketAddress clientAddress, byte[] dcid, byte[] scid) {
+    private ServerConnectionProxy createNewConnection(int version, InetSocketAddress clientAddress, byte[] dcid, byte[] scid, byte[] validatedOriginalDcid) {
         connectionCreationLock.lock();
         try {
             Optional<ServerConnectionProxy> existingConnection = connectionRegistry.isExistingConnection(clientAddress, dcid);
             if (! existingConnection.isPresent()) {
-                return createAndRegisterConnectionCandidate(version, clientAddress, scid, dcid);
+                return createAndRegisterConnectionCandidate(version, clientAddress, scid, dcid, validatedOriginalDcid);
             }
             else {
                 return existingConnection.get();
@@ -175,10 +183,77 @@ public class ConnectionCreator {
         }
     }
 
-    private ServerConnectionProxy createAndRegisterConnectionCandidate(int versionValue, InetSocketAddress clientAddress, byte[] scid, byte[] originalDcid) {
+    /**
+     * Checks the retry token of the given initial packet, if retry is required. When the packet does not contain a valid
+     * retry token, a Retry packet or an INVALID_TOKEN error is sent (or the packet is dropped).
+     * Note that the retry token is part of the (unprotected) initial packet header, so the packet does not need to be
+     * decrypted to determine it.
+     * @return the result of the check when processing of the packet can continue, or empty if the packet does not
+     * contain a valid token (and thus has been handled already)
+     */
+    private Optional<RetryTokenCheck> checkRetryToken(Version version, InetSocketAddress clientAddress, ByteBuffer data, byte[] dcid, byte[] scid) {
+        if (retryTokenManager == null) {
+            return Optional.of(RetryTokenCheck.NOT_REQUIRED);
+        }
+
+        Optional<byte[]> token = extractToken(data, dcid.length, scid.length);
+        if (token.isEmpty()) {
+            log.warn("Discarding initial packet with invalid token field");
+            return Optional.empty();
+        }
+        if (token.get().length == 0) {
+            sendRetry(version, clientAddress, dcid, scid);
+            return Optional.empty();
+        }
+        // As this server never sends NEW_TOKEN frames, any token must be a retry token.
+        Optional<byte[]> originalDcid = retryTokenManager.validateToken(token.get(), clientAddress, dcid);
+        if (originalDcid.isEmpty()) {
+            log.warn("Dropped initial packet with invalid token (no connection created)");
+            // https://www.rfc-editor.org/rfc/rfc9000.html#section-8.1.2
+            // "If a server receives a client Initial that contains an invalid Retry token but is otherwise valid,
+            //  it knows the client will not accept another Retry token. (...) Instead, the server SHOULD immediately
+            //  close (Section 10.2) the connection with an INVALID_TOKEN error. "
+            // TODO: only send the INVALID_TOKEN error when the initial packet is otherwise valid (i.e. can be
+            //  decrypted), currently it is sent without checking the rest of the packet.
+            sendInitialWithConnectionClose(version, dcid, scid, clientAddress, INVALID_TOKEN.value);
+        }
+        return originalDcid.map(RetryTokenCheck::new);
+    }
+
+    /**
+     * Extracts the token from the header of an initial packet.
+     * @return the token (an empty array when the packet has no token), or empty if the token field is invalid
+     */
+    private static Optional<byte[]> extractToken(ByteBuffer data, int dcidLength, int scidLength) {
+        ByteBuffer buffer = data.duplicate();
+        try {
+            buffer.position(data.position() + 1 + 4 + 1 + dcidLength + 1 + scidLength);
+            long tokenLength = VariableLengthInteger.parseLong(buffer);
+            if (tokenLength > buffer.remaining()) {
+                return Optional.empty();
+            }
+            byte[] token = new byte[(int) tokenLength];
+            buffer.get(token);
+            return Optional.of(token);
+        }
+        catch (InvalidIntegerEncodingException | IllegalArgumentException e) {
+            return Optional.empty();
+        }
+    }
+
+    private void sendRetry(Version version, InetSocketAddress clientAddress, byte[] dcid, byte[] scid) {
+        byte[] retryScid = retryTokenManager.generateRetrySourceConnectionId();
+        byte[] token = retryTokenManager.createToken(clientAddress, dcid, retryScid);
+        // As the token is self-contained, there is no need to keep any state. A repeated initial packet (e.g. because
+        // the Retry was lost) will lead to a new Retry packet; this is no problem, because each token is valid and the
+        // client will only accept one Retry packet.
+        sendPacket(clientAddress, new RetryPacket(version, retryScid, scid, dcid, token), null);
+    }
+
+    private ServerConnectionProxy createAndRegisterConnectionCandidate(int versionValue, InetSocketAddress clientAddress, byte[] scid, byte[] originalDcid, byte[] validatedOriginalDcid) {
         Version version = Version.parse(versionValue);
         ServerConnectionProxy connectionCandidate = new ServerConnectionCandidate(context, version, clientAddress, scid, originalDcid,
-                serverConnectionFactory, connectionRegistry, retryTokenManager, this::sendPacket, log);
+                serverConnectionFactory, connectionRegistry, validatedOriginalDcid, log);
         // Register new connection now with the original connection id, as retransmitted initial packets with the
         // same original dcid might be received (for example when the server response does not reach the client).
         // Such packets must _not_ lead to new connection candidate. Moreover, if it is an initial packet, it must be
@@ -212,15 +287,18 @@ public class ConnectionCreator {
         // https://www.rfc-editor.org/rfc/rfc9000.html#section-5.2.2
         // "If a server refuses to accept a new connection, it SHOULD send an Initial packet containing a
         //  CONNECTION_CLOSE frame with error code CONNECTION_REFUSED."
-        Version version = Version.parse(rawVersion);
-        QuicFrame connectionClosed = new ConnectionCloseFrame(version, QuicConstants.TransportErrorCode.CONNECTION_REFUSED.value);
-        InitialPacket connectionRefusedResponse = new InitialPacket(version, dcid, scid, null, connectionClosed);
-        connectionRefusedResponse.setPacketNumber(0);
+        sendInitialWithConnectionClose(Version.parse(rawVersion), dcid, scid, clientAddress, CONNECTION_REFUSED.value);
+    }
+
+    private void sendInitialWithConnectionClose(Version version, byte[] dcid, byte[] scid, InetSocketAddress clientAddress, int errorCode) {
+        QuicFrame connectionClose = new ConnectionCloseFrame(version, errorCode);
+        InitialPacket closePacket = new InitialPacket(version, dcid, scid, null, connectionClose);
+        closePacket.setPacketNumber(0);
 
         ConnectionSecrets connectionSecrets = new ConnectionSecrets(VersionHolder.with(version), Role.Server, null, log);
         connectionSecrets.computeInitialKeys(dcid);
         try {
-            sendPacket(clientAddress, connectionRefusedResponse, connectionSecrets.getOwnAead(Initial));
+            sendPacket(clientAddress, closePacket, connectionSecrets.getOwnAead(Initial));
         }
         catch (MissingKeysException e) {
             // Impossible, as we just computed the keys
@@ -268,6 +346,12 @@ public class ConnectionCreator {
         context.getSharedScheduledExecutor().shutdown();
     }
 
+    /**
+     * @return the retry token manager when retry is required, null otherwise
+     */
+    RetryTokenManager getRetryTokenManager() {
+        return retryTokenManager;
+    }
 
     private class PacketData implements Runnable {
         private final InetSocketAddress clientAddress;
@@ -287,6 +371,17 @@ public class ConnectionCreator {
                 // Must be caught here, otherwise the executor would silently swallow it
                 log.error("Uncaught exception in connection creator", e);
             }
+        }
+    }
+
+    private static class RetryTokenCheck {
+        static final RetryTokenCheck NOT_REQUIRED = new RetryTokenCheck(null);
+
+        // The original destination connection ID from a validated retry token, null when retry is not required.
+        final byte[] validatedOriginalDcid;
+
+        RetryTokenCheck(byte[] validatedOriginalDcid) {
+            this.validatedOriginalDcid = validatedOriginalDcid;
         }
     }
 

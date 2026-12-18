@@ -21,11 +21,14 @@ package tech.kwik.core.server.impl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import tech.kwik.core.QuicConnection;
 import tech.kwik.core.QuicConstants;
 import tech.kwik.core.common.EncryptionLevel;
 import tech.kwik.core.crypto.ConnectionSecrets;
 import tech.kwik.core.frame.ConnectionCloseFrame;
+import tech.kwik.core.frame.CryptoFrame;
+import tech.kwik.core.frame.Padding;
 import tech.kwik.core.impl.Role;
 import tech.kwik.core.impl.Version;
 import tech.kwik.core.impl.VersionHolder;
@@ -35,12 +38,14 @@ import tech.kwik.core.packet.InitialPacket;
 import tech.kwik.core.packet.PacketMetaData;
 import tech.kwik.core.packet.PacketParser;
 import tech.kwik.core.packet.QuicPacket;
+import tech.kwik.core.packet.RetryPacket;
 import tech.kwik.core.packet.VersionNegotiationPacket;
 import tech.kwik.core.server.ServerConnectionConfig;
 import tech.kwik.core.server.ServerConnectionFactory;
 import tech.kwik.core.test.ByteUtils;
 import tech.kwik.core.test.TestClock;
 import tech.kwik.core.test.TestScheduledExecutor;
+import tech.kwik.core.tls.ClientHelloBuilder;
 
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -49,6 +54,7 @@ import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -71,8 +77,11 @@ class ConnectionCreatorTest {
     private TestScheduledExecutor testExecutor;
     private InetSocketAddress clientAddress;
     private ServerConnectionConfig config;
+    private RetryTokenManager retryTokenManager;
     private Context context;
     private Logger log;
+    private final byte[] odcid = new byte[] { 0x0f, 0x0e, 0x0d, 0x0c, 0x0b, 0x0a, 0x09, 0x08 };
+    private final byte[] clientScid = new byte[] { 0x0c, 0x0c, 0x0c, 0x0c };
 
     @BeforeEach
     void initObjectUnderTest() throws Exception {
@@ -85,10 +94,7 @@ class ConnectionCreatorTest {
         context = mock(Context.class);
         when(context.getSharedServerExecutor()).thenReturn(testExecutor);
         when(context.getSharedScheduledExecutor()).thenReturn(testExecutor);
-        config = ServerConnectionConfig.builder()
-                .retryRequired(false)
-                .connectionIdLength(8)
-                .build();
+        config = createConfig(false);
         clientAddress = new InetSocketAddress(InetAddress.getLoopbackAddress(), 38675);
 
         connectionCreator = createConnectionCreator(createSameThreadExecutor());
@@ -365,6 +371,116 @@ class ConnectionCreatorTest {
     }
     //endregion
 
+    //region retry
+    @Test
+    void whenRetryIsRequiredInitialWithoutTokenShouldLeadToRetryPacketAndNoConnection() throws Exception {
+        // Given
+        createRetryRequiringConnectionCreator();
+
+        // When
+        process(createClientInitial(odcid, null));
+        testExecutor.check();
+
+        // Then
+        captureSentRetryPacket();
+        assertThat(connectionRegistry.getAllConnections()).isEmpty();
+        verify(connectionFactory, never()).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), any(byte[].class), any(), any());
+    }
+
+    @Test
+    void whenRetryIsRequiredRetryPacketShouldContainTokenForOriginalDestinationConnectionId() throws Exception {
+        // Given
+        createRetryRequiringConnectionCreator();
+
+        // When
+        process(createClientInitial(odcid, null));
+
+        // Then
+        RetryPacket retryPacket = captureSentRetryPacket();
+        assertThat(retryPacket.getDestinationConnectionId()).isEqualTo(clientScid);
+        assertThat(retryPacket.getSourceConnectionId()).hasSize(8);
+        assertThat(retryPacket.validateIntegrityTag(odcid)).isTrue();
+        Optional<byte[]> tokenOdcid = retryTokenManager.validateToken(retryPacket.getRetryToken(), clientAddress, retryPacket.getSourceConnectionId());
+        assertThat(tokenOdcid).hasValue(odcid);
+    }
+
+    @Test
+    void whenRetryIsRequiredInitialInDatagramSmallerThan1200ShouldBeDiscarded() throws Exception {
+        // Given
+        createRetryRequiringConnectionCreator();
+        ByteBuffer initial = createClientInitial(odcid, null);
+        ByteBuffer tooSmallDatagram = ByteBuffer.wrap(Arrays.copyOf(initial.array(), 1199));
+
+        // When
+        process(tooSmallDatagram);
+
+        // Then
+        verify(serverSocket, never()).send(any(DatagramPacket.class));
+        assertThat(connectionRegistry.getAllConnections()).isEmpty();
+    }
+
+    @Test
+    void whenRetryIsRequiredInitialWithValidTokenShouldCreateConnectionWithOriginalDestinationConnectionId() throws Exception {
+        // Given
+        createRetryRequiringConnectionCreator();
+        byte[] retryScid = retryTokenManager.generateRetrySourceConnectionId();
+        byte[] token = retryTokenManager.createToken(clientAddress, odcid, retryScid);
+
+        // When
+        process(createClientInitial(retryScid, token));
+        testExecutor.check();
+
+        // Then
+        verify(connectionFactory).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), eq(odcid), eq(retryScid), any());
+        verify(serverSocket, never()).send(any(DatagramPacket.class));
+    }
+
+    @Test
+    void whenRetryIsRequiredInitialWithInvalidTokenShouldLeadToInvalidTokenErrorAndNoConnection() throws Exception {
+        // Given
+        createRetryRequiringConnectionCreator();
+        byte[] retryScid = retryTokenManager.generateRetrySourceConnectionId();
+        byte[] token = retryTokenManager.createToken(clientAddress, odcid, retryScid);
+        token[token.length - 1] ^= 0x01;
+
+        // When
+        process(createClientInitial(retryScid, token));
+        testExecutor.check();
+
+        // Then
+        verify(serverSocket).send(argThat(data -> isInitialWithConnectionCloseFrameWithError(data.getData(), retryScid, QuicConstants.TransportErrorCode.INVALID_TOKEN.value)));
+        assertThat(connectionRegistry.getAllConnections()).isEmpty();
+        verify(connectionFactory, never()).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), any(byte[].class), any(), any());
+    }
+
+    @Test
+    void whenRetryIsRequiredTokenSentToOriginalDestinationConnectionIdShouldBeRejected() throws Exception {
+        // Given
+        createRetryRequiringConnectionCreator();
+        byte[] retryScid = retryTokenManager.generateRetrySourceConnectionId();
+        byte[] token = retryTokenManager.createToken(clientAddress, odcid, retryScid);
+
+        // When
+        process(createClientInitial(odcid, token));
+        testExecutor.check();
+
+        // Then
+        verify(serverSocket).send(argThat(data -> isInitialWithConnectionCloseFrameWithError(data.getData(), odcid, QuicConstants.TransportErrorCode.INVALID_TOKEN.value)));
+        assertThat(connectionRegistry.getAllConnections()).isEmpty();
+    }
+
+    @Test
+    void whenRetryIsNotRequiredInitialWithoutTokenShouldCreateConnectionWithoutRetry() throws Exception {
+        // When
+        process(createClientInitial(odcid, null));
+        testExecutor.check();
+
+        // Then
+        verify(connectionFactory).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), eq(odcid), isNull(), any());
+        verify(serverSocket, never()).send(any(DatagramPacket.class));
+    }
+    //endregion
+
     //region helper methods
     private void process(ByteBuffer buffer) {
         connectionCreator.processLongHeaderPacket(clientAddress, ByteBuffer.wrap(buffer.array(), 0, buffer.limit()));
@@ -373,6 +489,40 @@ class ConnectionCreatorTest {
     private ConnectionCreator createConnectionCreator(ExecutorService executorService) {
         return new ConnectionCreator(connectionRegistry, config, connectionFactory,
                 List.of(QuicConnection.QuicVersion.V1), serverSocket, log, executorService, context);
+    }
+
+    private void createRetryRequiringConnectionCreator() {
+        config = createConfig(true);
+        connectionCreator = createConnectionCreator(createSameThreadExecutor());
+        connectionCreator.startAcceptingNewConnections();
+        retryTokenManager = connectionCreator.getRetryTokenManager();
+    }
+
+    private ServerConnectionConfig createConfig(boolean retryRequired) {
+        return ServerConnectionConfig.builder()
+                .retryRequired(retryRequired)
+                .connectionIdLength(8)
+                .build();
+    }
+
+    private ByteBuffer createClientInitial(byte[] dcid, byte[] token) throws Exception {
+        Version version = Version.getDefault();
+        CryptoFrame clientHello = new CryptoFrame(version, new ClientHelloBuilder().buildBinary());
+        InitialPacket initialPacket = new InitialPacket(version, clientScid, dcid, token,
+                List.of(clientHello, new Padding(1200 - clientHello.getFrameLength())));
+        initialPacket.setPacketNumber(0);
+        ConnectionSecrets secrets = new ConnectionSecrets(VersionHolder.with(version), Role.Client, null, mock(Logger.class));
+        secrets.computeInitialKeys(dcid);
+        return ByteBuffer.wrap(initialPacket.generatePacketBytes(secrets.getOwnAead(EncryptionLevel.Initial)));
+    }
+
+    private RetryPacket captureSentRetryPacket() throws Exception {
+        ArgumentCaptor<DatagramPacket> captor = ArgumentCaptor.forClass(DatagramPacket.class);
+        verify(serverSocket).send(captor.capture());
+        DatagramPacket datagram = captor.getValue();
+        RetryPacket retryPacket = new RetryPacket(Version.getDefault());
+        retryPacket.parse(ByteBuffer.wrap(datagram.getData(), datagram.getOffset(), datagram.getLength()), null, 0, mock(Logger.class), 0);
+        return retryPacket;
     }
 
     private ExecutorService createSameThreadExecutor() {
