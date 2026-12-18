@@ -132,9 +132,15 @@ public class ConnectionCreator {
                     ServerConnectionProxy newConnection = createNewConnection(version, clientAddress, dcid, scid);
                     newConnection.parsePackets(0, Instant.now(), data, clientAddress);
                 }
-                else {
+                else if (data.limit() >= 1200) {
                     log.warn("Server not accepting new connections");
                     respondToConnectionRefused(version, dcid, scid, clientAddress);
+                }
+                else {
+                    // https://www.rfc-editor.org/rfc/rfc9000.html#section-14.1
+                    // "A server MUST discard an Initial packet that is carried in a UDP datagram with a payload that is
+                    //  smaller than the smallest allowed maximum datagram size of 1200 bytes."
+                    log.warn("Discarding initial packet smaller than minimum size (server not accepting new connections)");
                 }
             }
             else if (ZeroRttPacket.isZeroRTT(flags, version)) {

@@ -250,6 +250,21 @@ class ConnectionCreatorTest {
         // Then
         verify(serverSocket).send(argThat(data -> isInitialWithConnectionCloseFrameWithError(data.getData(), dcid, QuicConstants.TransportErrorCode.CONNECTION_REFUSED.value)));
     }
+
+    @Test
+    void whenServerIsNotAcceptingNewConnectionsInitialInDatagramSmallerThan1200ShouldBeDiscarded() throws Exception {
+        // Given
+        connectionCreator.stopAcceptingNewConnections();
+        byte[] validInitial = ByteUtils.hexToBytes(validInitialAsHex());
+        assert validInitial.length >= 1200;
+        ByteBuffer tooSmallDatagram = ByteBuffer.wrap(Arrays.copyOf(validInitial, 1199));
+
+        // When
+        process(tooSmallDatagram);
+
+        // Then
+        verify(serverSocket, never()).send(any(DatagramPacket.class));
+    }
     //endregion
 
     //region executor
