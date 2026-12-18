@@ -29,6 +29,7 @@ import tech.kwik.core.server.ApplicationProtocolConnection;
 import tech.kwik.core.server.ApplicationProtocolConnectionFactory;
 import tech.kwik.core.server.ServerConnectionConfig;
 import tech.kwik.core.server.ServerConnector;
+import tech.kwik.core.server.impl.ServerConnectionImpl;
 import tech.kwik.core.test.UdpRelay;
 
 import java.io.IOException;
@@ -55,6 +56,7 @@ class ConnectionMigrationTest {
     private DatagramSocket serverSocket;
     private UdpRelay relay;
     private QuicClientConnection client;
+    private volatile ServerConnectionImpl serverConnection;
 
     @BeforeEach
     void startServer() throws Exception {
@@ -98,6 +100,7 @@ class ConnectionMigrationTest {
 
         for (int i = 1; i <= 3; i++) {
             int oldPort = client.getLocalAddress().getPort();
+            awaitServerHasUnusedClientConnectionId(Duration.ofSeconds(5));
             relay.blackhole(oldPort);
 
             assertThat(migrate(Duration.ofSeconds(5))).isTrue();
@@ -140,6 +143,23 @@ class ConnectionMigrationTest {
         }
     }
 
+    /**
+     * Waits until the server has an unused client connection ID, which it needs to respond on the new path. The client
+     * provides it with NEW_CONNECTION_ID frames, sent when the handshake is confirmed or when the server retires a
+     * connection ID (which it does after a migration). These frames can be sent just after the echo response is
+     * received; if the path is blackholed before they arrive, they are lost (and retransmitted on the same path), so
+     * the server cannot respond to the path challenge and migration fails.
+     */
+    private void awaitServerHasUnusedClientConnectionId(Duration timeout) throws Exception {
+        long deadline = System.currentTimeMillis() + timeout.toMillis();
+        while (!serverConnection.getConnectionIdManager().unusedPeerConnectionIdAvailable()) {
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("Server has no unused client connection ID within " + timeout.toMillis() + " ms");
+            }
+            Thread.sleep(10);
+        }
+    }
+
     private QuicClientConnection connect() throws Exception {
         InetSocketAddress relayAddress = relay.getAddress();
         // The test migrates again right after the previous migration, before the previous address (and its connection
@@ -162,10 +182,11 @@ class ConnectionMigrationTest {
         return new String(stream.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
     }
 
-    private static class EchoFactory implements ApplicationProtocolConnectionFactory {
+    private class EchoFactory implements ApplicationProtocolConnectionFactory {
 
         @Override
         public ApplicationProtocolConnection createConnection(String protocol, QuicConnection quicConnection) {
+            serverConnection = (ServerConnectionImpl) quicConnection;
             return new ApplicationProtocolConnection() {
                 @Override
                 public void acceptPeerInitiatedStream(QuicStream stream) {
