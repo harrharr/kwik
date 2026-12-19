@@ -274,6 +274,29 @@ class ConnectionCreatorTest {
         // Then
         verify(serverSocket, never()).send(any(DatagramPacket.class));
     }
+
+    @Test
+    void invalidInitialShouldNotCreateConnection() throws Exception {
+        // When
+        process(createInvalidClientInitial(odcid, null));
+        testExecutor.check();
+
+        // Then
+        assertThat(connectionRegistry.getAllConnections()).isEmpty();
+        verify(connectionFactory, never()).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), any(byte[].class), any(), any());
+    }
+
+    @Test
+    void whenServerIsNotAcceptingNewConnectionsInvalidInitialShouldBeDroppedWithoutResponse() throws Exception {
+        // Given
+        connectionCreator.stopAcceptingNewConnections();
+
+        // When
+        process(createInvalidClientInitial(odcid, null));
+
+        // Then
+        verify(serverSocket, never()).send(any(DatagramPacket.class));
+    }
     //endregion
 
     //region executor
@@ -388,6 +411,20 @@ class ConnectionCreatorTest {
         captureSentRetryPacket();
         assertThat(connectionRegistry.getAllConnections()).isEmpty();
         verify(connectionFactory, never()).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), any(byte[].class), any(), any());
+    }
+
+    @Test
+    void whenRetryIsRequiredInvalidInitialWithoutTokenShouldBeDroppedWithoutRetry() throws Exception {
+        // Given
+        createRetryRequiringConnectionCreator();
+
+        // When
+        process(createInvalidClientInitial(odcid, null));
+        testExecutor.check();
+
+        // Then
+        verify(serverSocket, never()).send(any(DatagramPacket.class));
+        assertThat(connectionRegistry.getAllConnections()).isEmpty();
     }
 
     @Test
@@ -565,6 +602,12 @@ class ConnectionCreatorTest {
         ConnectionSecrets secrets = new ConnectionSecrets(VersionHolder.with(version), Role.Client, null, mock(Logger.class));
         secrets.computeInitialKeys(dcid);
         return ByteBuffer.wrap(initialPacket.generatePacketBytes(secrets.getOwnAead(EncryptionLevel.Initial)));
+    }
+
+    private ByteBuffer createInvalidClientInitial(byte[] dcid, byte[] token) throws Exception {
+        // https://www.rfc-editor.org/rfc/rfc9000.html#section-12.4: PATH_CHALLENGE is not allowed in Initial packets
+        PathChallengeFrame pathChallenge = new PathChallengeFrame(Version.getDefault(), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+        return createClientInitial(dcid, token, List.of(pathChallenge));
     }
 
     private RetryPacket captureSentRetryPacket() throws Exception {

@@ -141,6 +141,10 @@ public class ConnectionCreator {
                     log.warn("Discarding initial packet smaller than minimum size");
                     return;
                 }
+                if (! isValidInitial(data, dcid)) {
+                    log.warn("Dropping invalid initial packet");
+                    return;
+                }
 
                 if (acceptingNewConnections) {
                     checkRetryToken(Version.parse(version), clientAddress, data, dcid, scid).ifPresent(tokenCheck -> {
