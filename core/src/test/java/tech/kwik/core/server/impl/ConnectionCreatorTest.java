@@ -29,6 +29,8 @@ import tech.kwik.core.crypto.ConnectionSecrets;
 import tech.kwik.core.frame.ConnectionCloseFrame;
 import tech.kwik.core.frame.CryptoFrame;
 import tech.kwik.core.frame.Padding;
+import tech.kwik.core.frame.PathChallengeFrame;
+import tech.kwik.core.frame.QuicFrame;
 import tech.kwik.core.impl.Role;
 import tech.kwik.core.impl.Version;
 import tech.kwik.core.impl.VersionHolder;
@@ -52,6 +54,7 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -454,6 +457,47 @@ class ConnectionCreatorTest {
     }
 
     @Test
+    void whenRetryIsRequiredInitialWithInvalidTokenThatCannotBeDecryptedShouldBeDroppedWithoutResponse() throws Exception {
+        // Given
+        createRetryRequiringConnectionCreator();
+        byte[] retryScid = retryTokenManager.generateRetrySourceConnectionId();
+        byte[] token = retryTokenManager.createToken(clientAddress, odcid, retryScid);
+        token[token.length - 1] ^= 0x01;
+        ByteBuffer initial = createClientInitial(retryScid, token);
+        // Corrupt the last byte (part of the AEAD tag), so the packet cannot be decrypted, while the header (and thus
+        // the token) can still be parsed.
+        initial.array()[initial.limit() - 1] ^= 0x01;
+
+        // When
+        process(initial);
+        testExecutor.check();
+
+        // Then
+        verify(serverSocket, never()).send(any(DatagramPacket.class));
+        assertThat(connectionRegistry.getAllConnections()).isEmpty();
+    }
+
+    @Test
+    void whenRetryIsRequiredInitialWithInvalidTokenAndInvalidFrameShouldBeDroppedWithoutResponse() throws Exception {
+        // Given
+        createRetryRequiringConnectionCreator();
+        byte[] retryScid = retryTokenManager.generateRetrySourceConnectionId();
+        byte[] token = retryTokenManager.createToken(clientAddress, odcid, retryScid);
+        token[token.length - 1] ^= 0x01;
+        // https://www.rfc-editor.org/rfc/rfc9000.html#section-12.4: PATH_CHALLENGE is not allowed in Initial packets
+        PathChallengeFrame pathChallenge = new PathChallengeFrame(Version.getDefault(), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+        ByteBuffer initial = createClientInitial(retryScid, token, List.of(pathChallenge));
+
+        // When
+        process(initial);
+        testExecutor.check();
+
+        // Then
+        verify(serverSocket, never()).send(any(DatagramPacket.class));
+        assertThat(connectionRegistry.getAllConnections()).isEmpty();
+    }
+
+    @Test
     void whenRetryIsRequiredTokenSentToOriginalDestinationConnectionIdShouldBeRejected() throws Exception {
         // Given
         createRetryRequiringConnectionCreator();
@@ -506,10 +550,17 @@ class ConnectionCreatorTest {
     }
 
     private ByteBuffer createClientInitial(byte[] dcid, byte[] token) throws Exception {
+        return createClientInitial(dcid, token, List.of());
+    }
+
+    private ByteBuffer createClientInitial(byte[] dcid, byte[] token, List<QuicFrame> additionalFrames) throws Exception {
         Version version = Version.getDefault();
         CryptoFrame clientHello = new CryptoFrame(version, new ClientHelloBuilder().buildBinary());
-        InitialPacket initialPacket = new InitialPacket(version, clientScid, dcid, token,
-                List.of(clientHello, new Padding(1200 - clientHello.getFrameLength())));
+        List<QuicFrame> frames = new ArrayList<>(List.of(clientHello));
+        frames.addAll(additionalFrames);
+        int framesLength = frames.stream().mapToInt(QuicFrame::getFrameLength).sum();
+        frames.add(new Padding(1200 - framesLength));
+        InitialPacket initialPacket = new InitialPacket(version, clientScid, dcid, token, frames);
         initialPacket.setPacketNumber(0);
         ConnectionSecrets secrets = new ConnectionSecrets(VersionHolder.with(version), Role.Client, null, mock(Logger.class));
         secrets.computeInitialKeys(dcid);

@@ -24,13 +24,15 @@ import tech.kwik.core.crypto.Aead;
 import tech.kwik.core.crypto.ConnectionSecrets;
 import tech.kwik.core.crypto.MissingKeysException;
 import tech.kwik.core.frame.ConnectionCloseFrame;
+import tech.kwik.core.frame.CryptoFrame;
+import tech.kwik.core.frame.Padding;
+import tech.kwik.core.frame.PingFrame;
 import tech.kwik.core.frame.QuicFrame;
 import tech.kwik.core.generic.InvalidIntegerEncodingException;
 import tech.kwik.core.generic.VariableLengthInteger;
-import tech.kwik.core.impl.Role;
-import tech.kwik.core.impl.Version;
-import tech.kwik.core.impl.VersionHolder;
+import tech.kwik.core.impl.*;
 import tech.kwik.core.log.Logger;
+import tech.kwik.core.log.NullLogger;
 import tech.kwik.core.packet.InitialPacket;
 import tech.kwik.core.packet.QuicPacket;
 import tech.kwik.core.packet.RetryPacket;
@@ -213,9 +215,9 @@ public class ConnectionCreator {
             // "If a server receives a client Initial that contains an invalid Retry token but is otherwise valid,
             //  it knows the client will not accept another Retry token. (...) Instead, the server SHOULD immediately
             //  close (Section 10.2) the connection with an INVALID_TOKEN error. "
-            // TODO: only send the INVALID_TOKEN error when the initial packet is otherwise valid (i.e. can be
-            //  decrypted), currently it is sent without checking the rest of the packet.
-            sendInitialWithConnectionClose(version, dcid, scid, clientAddress, INVALID_TOKEN.value);
+            if (isValidInitial(data, dcid)) {
+                sendInitialWithConnectionClose(version, dcid, scid, clientAddress, INVALID_TOKEN.value);
+            }
         }
         return originalDcid.map(RetryTokenCheck::new);
     }
@@ -306,8 +308,7 @@ public class ConnectionCreator {
     }
 
     /**
-     *
-     * Send packet to client when the intent is not to establish a new connection.
+     * Send packet to client. Used for situations when the intent is not to establish a new connection.
      * @param clientAddress
      * @param packet
      * @param aead
@@ -321,6 +322,45 @@ public class ConnectionCreator {
         }
         catch (IOException e) {
             log.error("Sending " + packet + " failed", e);
+        }
+    }
+
+    static boolean isValidInitial(ByteBuffer data, byte[] dcid) {
+        try {
+            InitialPacket initialPacket = parseInitialPacket(data, dcid);
+            List<QuicFrame> frames = initialPacket.getFrames();
+            // According to https://www.rfc-editor.org/rfc/rfc9000.html#section-12.4, initial packets may contain: PADDING,
+            // PING, ACK, CRYPTO, CONNECTION_CLOSE. However, in the first flight, ACK and CONNECTION_CLOSE do not make sense.
+            boolean acceptableFrames = (frames.stream().allMatch(f -> f instanceof CryptoFrame || f instanceof PingFrame || f instanceof Padding));
+            return acceptableFrames;
+        }
+        catch (TransportError | DecryptionException | InvalidPacketException e) {
+            return false;
+        }
+    }
+
+    static InitialPacket parseInitialPacket(ByteBuffer data, byte[] dcid) throws TransportError, DecryptionException, InvalidPacketException {
+        data.mark();
+        int flags = data.get();
+        int packetVersion = data.getInt();
+        data.reset();
+        assert InitialPacket.isInitial(flags, packetVersion);
+
+        Version version = Version.parse(packetVersion);
+        InitialPacket packet = new InitialPacket(version);
+        ConnectionSecrets connectionSecrets = new ConnectionSecrets(new VersionHolder(version), Role.Server, null, new NullLogger());
+        connectionSecrets.computeInitialKeys(dcid);
+        try {
+            Aead aead = connectionSecrets.getPeerAead(packet.getEncryptionLevel());
+            packet.parse(data, aead, 0, new NullLogger(), 0);
+            return packet;
+        }
+        catch (MissingKeysException e) {
+            // Impossible, as initial keys have just been computed.
+            throw new RuntimeException(e);
+        }
+        finally {
+            data.reset();
         }
     }
 
