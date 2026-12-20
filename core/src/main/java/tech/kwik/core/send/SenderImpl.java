@@ -384,6 +384,13 @@ public class SenderImpl implements Sender, CongestionControlEventListener {
                 lastDelayWasZero = false;
                 return delay;
             }
+            else if (antiAmplificationLimit >= 0) {
+                // A delayed send (i.e. an ack) that is due but not sent yet, is either blocked by the anti-amplification
+                // limit (acks are not limited by congestion control), or has just been queued (after the last sendIfAny),
+                // in which case the sender is (or will be) signalled. Busy waiting does not help in either case: a
+                // blocked ack can only be sent when the limit is increased or removed, which also wakes up the sender.
+                return 5000;
+            }
             else {
                 if (lastDelayWasZero) {
                     int count = subsequentZeroDelays.incrementAndGet();
@@ -563,11 +570,15 @@ public class SenderImpl implements Sender, CongestionControlEventListener {
     public void setAntiAmplificationLimit(int antiAmplificationLimit) {
         if (antiAmplificationLimit >= 0) {
             this.antiAmplificationLimit = antiAmplificationLimit;
+            // Data that was blocked by the previous limit might be sent now.
+            wakeUpSenderLoop();
         }
     }
 
     public void unsetAntiAmplificationLimit() {
         antiAmplificationLimit = -1;
+        // Data that was blocked by the anti-amplification limit can be sent now.
+        wakeUpSenderLoop();
     }
 
     public void enableAllLevels() {

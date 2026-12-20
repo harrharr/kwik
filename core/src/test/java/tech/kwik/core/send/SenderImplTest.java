@@ -129,6 +129,7 @@ class SenderImplTest extends AbstractSenderTest {
         assertThat(senderQueues[EncryptionLevel.Handshake.ordinal()].hasProbe()).isFalse();
     }
 
+    // region anti-amplification limit
     @Test
     void whenAntiAmplificationLimitNotReachedAssemblerIsCalledWithNoLimit() throws Exception {
         // Given
@@ -160,6 +161,65 @@ class SenderImplTest extends AbstractSenderTest {
         // Then   (given fixed size of StreamFrames, only three packets will fit in the limit of 3 * 1200)
         verify(socketManager, times(3)).send(any(ByteBuffer.class), any(InetSocketAddress.class));
     }
+
+    @Test
+    void whenRemainingAntiAmplificationLimitIsTooSmallForInitialPacketPendingInitialAckShouldNotLetSenderLoopInBusyWait() throws Exception {
+        // Given
+        sender.setAntiAmplificationLimit(1000);
+        InitialPacket initialPacket = new InitialPacket(Version.getDefault(), new byte[8], new byte[8], null, new PingFrame());
+        initialPacket.setPacketNumber(0);
+        // In reality, this situation can only happen due to a (very unlikely) race (server transmissions eating the
+        // anti-amplification budget, while the ack responding to the packet that raised the limit still has to be sent)
+        sender.getGlobalAckGenerator().packetReceived(initialPacket);
+
+        // When
+        sender.sendIfAny();
+
+        // Then
+        verify(socketManager, never()).send(any(ByteBuffer.class), any(InetSocketAddress.class));
+        assertThat(sender.determineMaximumWaitTime()).isGreaterThan(0);
+    }
+
+    @Test
+    @Timeout(value = 500, unit = TimeUnit.MILLISECONDS)
+    void whenAntiAmplificationLimitIsIncreasedBlockedAckIsSent() throws Exception {
+        // Given
+        sender.setAntiAmplificationLimit(1000);
+        receiveAckElicitingInitialPacket();
+        sender.doLoopIteration();
+        verify(socketManager, never()).send(any(ByteBuffer.class), any(InetSocketAddress.class));
+
+        // When
+        sender.setAntiAmplificationLimit(1000 + 3 * 1200);
+        sender.doLoopIteration();
+
+        // Then
+        verify(socketManager).send(any(ByteBuffer.class), any(InetSocketAddress.class));
+    }
+
+    @Test
+    @Timeout(value = 500, unit = TimeUnit.MILLISECONDS)
+    void whenAntiAmplificationLimitIsRemovedBlockedAckIsSent() throws Exception {
+        // Given
+        sender.setAntiAmplificationLimit(1000);
+        receiveAckElicitingInitialPacket();
+        sender.doLoopIteration();
+        verify(socketManager, never()).send(any(ByteBuffer.class), any(InetSocketAddress.class));
+
+        // When
+        sender.unsetAntiAmplificationLimit();
+        sender.doLoopIteration();
+
+        // Then
+        verify(socketManager).send(any(ByteBuffer.class), any(InetSocketAddress.class));
+    }
+
+    private void receiveAckElicitingInitialPacket() {
+        InitialPacket initialPacket = new InitialPacket(Version.getDefault(), new byte[8], new byte[8], null, new PingFrame());
+        initialPacket.setPacketNumber(0);
+        sender.getGlobalAckGenerator().packetReceived(initialPacket);
+    }
+    // endregion
 
     private void setupMockPacketAssember() throws Exception {
         packetAssembler = mock(GlobalPacketAssembler.class);
