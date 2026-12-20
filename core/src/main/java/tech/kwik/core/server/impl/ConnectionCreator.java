@@ -33,11 +33,7 @@ import tech.kwik.core.generic.VariableLengthInteger;
 import tech.kwik.core.impl.*;
 import tech.kwik.core.log.Logger;
 import tech.kwik.core.log.NullLogger;
-import tech.kwik.core.packet.InitialPacket;
-import tech.kwik.core.packet.QuicPacket;
-import tech.kwik.core.packet.RetryPacket;
-import tech.kwik.core.packet.VersionNegotiationPacket;
-import tech.kwik.core.packet.ZeroRttPacket;
+import tech.kwik.core.packet.*;
 import tech.kwik.core.server.ServerConnectionConfig;
 import tech.kwik.core.server.ServerConnectionFactory;
 import tech.kwik.core.util.Bytes;
@@ -50,7 +46,10 @@ import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 
@@ -68,27 +67,22 @@ public class ConnectionCreator {
     private final Logger log;
     private final ExecutorService executorService;
     private final RetryTokenManager retryTokenManager;
-
-    private final Context context;
-
-    private volatile boolean acceptingNewConnections;
     private final ReentrantLock connectionCreationLock = new ReentrantLock();
+    private volatile boolean acceptingNewConnections;
 
     public ConnectionCreator(ServerConnectionRegistryImpl connectionRegistry, ServerConnectionConfig configuration, ServerConnectionFactory serverConnectionFactory, List<QuicConnection.QuicVersion> supportedVersions, DatagramSocket serverSocket, Logger log) {
         this(connectionRegistry, configuration, serverConnectionFactory, supportedVersions, serverSocket, log,
-                Executors.newSingleThreadExecutor(new DaemonThreadFactory("connection-creator")),
-                createSharedContext()
+                Executors.newSingleThreadExecutor(new DaemonThreadFactory("connection-creator"))
         );
     }
 
-    ConnectionCreator(ServerConnectionRegistryImpl connectionRegistry, ServerConnectionConfig configuration, ServerConnectionFactory serverConnectionFactory, List<QuicConnection.QuicVersion> supportedVersions, DatagramSocket serverSocket, Logger log, ExecutorService executorService, Context context) {
+    ConnectionCreator(ServerConnectionRegistryImpl connectionRegistry, ServerConnectionConfig configuration, ServerConnectionFactory serverConnectionFactory, List<QuicConnection.QuicVersion> supportedVersions, DatagramSocket serverSocket, Logger log, ExecutorService executorService) {
         this.connectionRegistry = connectionRegistry;
         this.serverConnectionFactory = serverConnectionFactory;
         this.supportedVersions = supportedVersions;
         this.serverSocket = serverSocket;
         this.log = log;
         this.executorService = executorService;
-        this.context = context;
 
         supportedVersionIds = supportedVersions.stream()
                 .map(Version::of)
@@ -113,7 +107,13 @@ public class ConnectionCreator {
     }
 
     public void stopAcceptingNewConnections() {
-        acceptingNewConnections = false;
+        connectionCreationLock.lock();
+        try {
+            acceptingNewConnections = false;
+        }
+        finally {
+            connectionCreationLock.unlock();
+        }
     }
 
     private void processLongHeaderPacket(PacketData packetData) {
@@ -141,20 +141,23 @@ public class ConnectionCreator {
                     log.warn("Discarding initial packet smaller than minimum size");
                     return;
                 }
-                if (! isValidInitial(data, dcid)) {
-                    log.warn("Dropping invalid initial packet");
-                    return;
-                }
 
                 if (acceptingNewConnections) {
                     checkRetryToken(Version.parse(version), clientAddress, data, dcid, scid).ifPresent(tokenCheck -> {
-                        ServerConnectionProxy newConnection = createNewConnection(version, clientAddress, dcid, scid, tokenCheck.validatedOriginalDcid);
-                        newConnection.parsePackets(0, Instant.now(), data, clientAddress);
+                        InitialPacket initialPacket = parseAndValidateInitialPacket(data, dcid);
+                        if (initialPacket != null) {
+                            createNewConnectionWith(initialPacket, clientAddress, tokenCheck.validatedOriginalDcid, data);
+                        }
+                        else {
+                            log.warn("Dropping invalid initial packet");
+                        }
                     });
                 }
                 else {
                     log.warn("Server not accepting new connections");
-                    respondToConnectionRefused(version, dcid, scid, clientAddress);
+                    if (parseAndValidateInitialPacket(data, dcid) != null) {
+                        respondToConnectionRefused(version, dcid, scid, clientAddress);
+                    }
                 }
             }
             else if (ZeroRttPacket.isZeroRTT(flags, version)) {
@@ -173,20 +176,69 @@ public class ConnectionCreator {
         }
     }
 
-    private ServerConnectionProxy createNewConnection(int version, InetSocketAddress clientAddress, byte[] dcid, byte[] scid, byte[] validatedOriginalDcid) {
+    /**
+     * Create a new connection with the given initial packet as first initial packet.
+     *
+     * @param initialPacket  the initial packet that triggers this
+     * @param clientAddress  the addres from which the initial packet was sent
+     * @param validatedOriginalDcid  the original dcid in case this packet is the follow-up of a retry
+     * @param data  the data of the datagram from which the first initial packet is extracted, but that may contain
+     *              more (coalesced) packets; the position it just after the first initial packet.
+     * @return
+     */
+    private void createNewConnectionWith(InitialPacket initialPacket, InetSocketAddress clientAddress,
+                                                          byte[] validatedOriginalDcid, ByteBuffer data) {
+        PacketMetaData metaData = new PacketMetaData(Instant.now(), clientAddress, 0, data.limit());
+
         connectionCreationLock.lock();
         try {
-            Optional<ServerConnectionProxy> existingConnection = connectionRegistry.isExistingConnection(clientAddress, dcid);
+            Optional<ServerConnectionProxy> existingConnection = connectionRegistry.isExistingConnection(clientAddress, initialPacket.getDestinationConnectionId());
             if (! existingConnection.isPresent()) {
-                return createAndRegisterConnectionCandidate(version, clientAddress, scid, dcid, validatedOriginalDcid);
+                if (acceptingNewConnections) {
+                    createAndRegisterConnectionWith(initialPacket, clientAddress, validatedOriginalDcid, data, metaData);
+                }
             }
             else {
-                return existingConnection.get();
+                data.rewind();  // Must process the whole datagram (from the beginning), as the parsed initial packet is not used here.
+                existingConnection.get().parsePackets(0, Instant.now(), data, clientAddress);
             }
         }
         finally {
             connectionCreationLock.unlock();
         }
+    }
+
+    /**
+     * Creates and register a new connection and passed it the given initial packet to process.
+     * @param initialPacket
+     * @param clientAddress
+     * @param validatedOriginalDcid
+     * @param datagramData
+     * @param metaData
+     * @return
+     */
+    private ServerConnectionProxy createAndRegisterConnectionWith(InitialPacket initialPacket, InetSocketAddress clientAddress, byte[] validatedOriginalDcid, ByteBuffer datagramData, PacketMetaData metaData) {
+        Version quicVersion = initialPacket.getVersion();
+        byte[] scid = initialPacket.getSourceConnectionId();
+        byte[] dcid = initialPacket.getDestinationConnectionId();
+        // When the client has sent a (valid) retry token, the original destination connection ID is the one from the token.
+        byte[] originalDcid = validatedOriginalDcid != null? validatedOriginalDcid: initialPacket.getDestinationConnectionId();
+        byte[] retryScid = validatedOriginalDcid != null? dcid: null;
+
+        ServerConnectionImpl connection = serverConnectionFactory.createNewConnection(quicVersion, clientAddress, scid, originalDcid, retryScid, null);
+
+        // Pass the initial packet for processing, so it is processed on the server thread (enabling thread confinement concurrency strategy)
+        List<InitialPacket> bufferedInitialPackets = List.of(initialPacket);
+        ServerConnectionProxy connectionThread = serverConnectionFactory.createServerConnectionProxy(connection, bufferedInitialPackets, datagramData, metaData);
+        connection.increaseAntiAmplificationLimit(datagramData.limit());
+
+        // Register new connection with the new connection ID (the one generated by the server)
+        connectionRegistry.registerConnection(connectionThread, connection.getInitialConnectionId());
+        // Register connection with original destination connection ID, but allow this path only for initial packets
+        InitialPacketFilterProxy filter = new InitialPacketFilterProxy(connectionThread, quicVersion, log);
+        connectionRegistry.registerConnection(filter, dcid);
+
+        return connectionThread;
     }
 
     /**
@@ -208,6 +260,7 @@ public class ConnectionCreator {
             return Optional.empty();
         }
         if (token.get().length == 0) {
+            log.received(Instant.now(), 0, Initial, dcid, scid);
             sendRetry(version, clientAddress, dcid, scid);
             return Optional.empty();
         }
@@ -219,7 +272,8 @@ public class ConnectionCreator {
             // "If a server receives a client Initial that contains an invalid Retry token but is otherwise valid,
             //  it knows the client will not accept another Retry token. (...) Instead, the server SHOULD immediately
             //  close (Section 10.2) the connection with an INVALID_TOKEN error. "
-            if (isValidInitial(data, dcid)) {
+            ByteBuffer buffer = data.duplicate();
+            if (parseAndValidateInitialPacket(buffer, dcid) != null) {
                 sendInitialWithConnectionClose(version, dcid, scid, clientAddress, INVALID_TOKEN.value);
             }
         }
@@ -255,20 +309,6 @@ public class ConnectionCreator {
         // client will only accept one Retry packet.
         sendPacket(clientAddress, new RetryPacket(version, retryScid, scid, dcid, token), null);
     }
-
-    private ServerConnectionProxy createAndRegisterConnectionCandidate(int versionValue, InetSocketAddress clientAddress, byte[] scid, byte[] originalDcid, byte[] validatedOriginalDcid) {
-        Version version = Version.parse(versionValue);
-        ServerConnectionProxy connectionCandidate = new ServerConnectionCandidate(context, version, clientAddress, scid, originalDcid,
-                serverConnectionFactory, connectionRegistry, validatedOriginalDcid, log);
-        // Register new connection now with the original connection id, as retransmitted initial packets with the
-        // same original dcid might be received (for example when the server response does not reach the client).
-        // Such packets must _not_ lead to new connection candidate. Moreover, if it is an initial packet, it must be
-        // passed to the connection, because (if valid) it will change the anti-amplification limit.
-        connectionRegistry.registerConnection(new InitialPacketFilterProxy(connectionCandidate, version, log), originalDcid);
-
-        return connectionCandidate;
-    }
-
 
     private void handleUnsupportedVersion(InetSocketAddress clientAddress, ByteBuffer data, byte[] dcid, byte[] scid) {
         // https://www.rfc-editor.org/rfc/rfc9000.html#section-5.2.2
@@ -329,17 +369,31 @@ public class ConnectionCreator {
         }
     }
 
-    static boolean isValidInitial(ByteBuffer data, byte[] dcid) {
+    /**
+     * Parses the very first packet from the given data buffer as an initial packet. Returns the packet (only) when it
+     * is a valid initial.
+     * Rewinds the buffer before parsing!
+     * @param data  the data buffer to read the packet from; it's current position is ignore, the packet is read from
+     *              the start of the buffer; when parsing is succesful the position is just after the parsed packet.
+     * @param dcid
+     * @return  the parsed initial packet or null if there is none (or it is not valid)
+     */
+    static InitialPacket parseAndValidateInitialPacket(ByteBuffer data, byte[] dcid) {
         try {
             InitialPacket initialPacket = parseInitialPacket(data, dcid);
             List<QuicFrame> frames = initialPacket.getFrames();
             // According to https://www.rfc-editor.org/rfc/rfc9000.html#section-12.4, initial packets may contain: PADDING,
             // PING, ACK, CRYPTO, CONNECTION_CLOSE. However, in the first flight, ACK and CONNECTION_CLOSE do not make sense.
             boolean acceptableFrames = (frames.stream().allMatch(f -> f instanceof CryptoFrame || f instanceof PingFrame || f instanceof Padding));
-            return acceptableFrames;
+            if (acceptableFrames) {
+                return initialPacket;
+            }
+            else {
+                return null;
+            }
         }
         catch (TransportError | DecryptionException | InvalidPacketException e) {
-            return false;
+            return null;
         }
     }
 
@@ -363,21 +417,8 @@ public class ConnectionCreator {
             // Impossible, as initial keys have just been computed.
             throw new RuntimeException(e);
         }
-        finally {
-            data.reset();
-        }
     }
 
-    private static Context createSharedContext() {
-        int maxSharedExecutorThreads = 10;
-        ExecutorService sharedExecutor = new ThreadPoolExecutor(1, maxSharedExecutorThreads, 60L, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<Runnable>(), new DaemonThreadFactory("server connector shared executor"),
-                new ThreadPoolExecutor.DiscardPolicy());
-        ScheduledThreadPoolExecutor sharedScheduledExecutor = new ScheduledThreadPoolExecutor(1);
-        sharedScheduledExecutor.setRejectedExecutionHandler(new ThreadPoolExecutor.DiscardPolicy());
-        return new ServerConnectorContext(sharedExecutor, sharedScheduledExecutor);
-    }
-    
     public void shutdown() {
         executorService.shutdownNow();
         try {
@@ -386,8 +427,6 @@ public class ConnectionCreator {
         catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        context.getSharedServerExecutor().shutdown();
-        context.getSharedScheduledExecutor().shutdown();
     }
 
     /**
@@ -428,27 +467,4 @@ public class ConnectionCreator {
             this.validatedOriginalDcid = validatedOriginalDcid;
         }
     }
-
-    private static class ServerConnectorContext implements Context {
-
-        private final ExecutorService sharedExecutor;
-        private final ScheduledExecutorService sharedScheduledExecutor;
-
-        ServerConnectorContext(ExecutorService sharedExecutor, ScheduledExecutorService sharedScheduledExecutor) {
-            this.sharedExecutor = sharedExecutor;
-            this.sharedScheduledExecutor = sharedScheduledExecutor;
-        }
-
-        @Override
-        public ExecutorService getSharedServerExecutor() {
-            return sharedExecutor;
-        }
-
-        @Override
-        public ScheduledExecutorService getSharedScheduledExecutor() {
-            return sharedScheduledExecutor;
-        }
-    }
-
-
 }

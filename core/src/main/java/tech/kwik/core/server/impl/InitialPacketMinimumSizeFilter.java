@@ -42,11 +42,11 @@ public class InitialPacketMinimumSizeFilter extends BaseDatagramFilter {
 
     @Override
     public void processDatagram(ByteBuffer data, PacketMetaData metaData) throws TransportError {
+        int datagramLength = data.limit();  // Take into account complete length of the datagram (not QUIC packets)
         data.mark();
-        int datagramLength = data.limit() - data.position();
         byte flags = data.get();
         Version longHeaderPacketVersion = new Version(data.getInt());  // Field only represents version when long header packet
-        data.rewind();
+        data.reset();
 
         if (LongHeaderPacket.isLongHeaderPacket(flags, longHeaderPacketVersion)
                 && InitialPacket.isInitialType((flags & 0x30) >> 4, longHeaderPacketVersion)

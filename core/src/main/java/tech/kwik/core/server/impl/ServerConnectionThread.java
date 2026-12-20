@@ -113,6 +113,7 @@ public class ServerConnectionThread implements ServerConnectionProxy {
     private void process() {
         try {
             for (InitialPacket firstInitialPacket : firstInitialPackets) {
+                log.received(firstInitialPacketMetaData.timeReceived(), 0, firstInitialPacket);
                 serverConnection.getPacketProcessorChain().processPacket(firstInitialPacket, firstInitialPacketMetaData);
             }
 
@@ -124,7 +125,7 @@ public class ServerConnectionThread implements ServerConnectionProxy {
                 // total datagram size. Now the remainder of the datagram is processed, which will make the
                 // AntiAmplificationTrackingFilter to count these bytes again. To compensate for this, the limit is decreased
                 serverConnection.increaseAntiAmplificationLimit(-1 * data.remaining());
-                datagramProcessingChain.processDatagram(data.slice(), firstInitialPacketMetaData);
+                datagramProcessingChain.processDatagram(data, firstInitialPacketMetaData);
             }
 
             while (! connectionReceiverThread.isInterrupted()) {

@@ -26,22 +26,14 @@ import tech.kwik.core.QuicConnection;
 import tech.kwik.core.QuicConstants;
 import tech.kwik.core.common.EncryptionLevel;
 import tech.kwik.core.crypto.ConnectionSecrets;
-import tech.kwik.core.frame.ConnectionCloseFrame;
-import tech.kwik.core.frame.CryptoFrame;
-import tech.kwik.core.frame.Padding;
-import tech.kwik.core.frame.PathChallengeFrame;
-import tech.kwik.core.frame.QuicFrame;
+import tech.kwik.core.frame.*;
 import tech.kwik.core.impl.Role;
+import tech.kwik.core.impl.TestUtils;
 import tech.kwik.core.impl.Version;
 import tech.kwik.core.impl.VersionHolder;
 import tech.kwik.core.log.Logger;
 import tech.kwik.core.log.SysOutLogger;
-import tech.kwik.core.packet.InitialPacket;
-import tech.kwik.core.packet.PacketMetaData;
-import tech.kwik.core.packet.PacketParser;
-import tech.kwik.core.packet.QuicPacket;
-import tech.kwik.core.packet.RetryPacket;
-import tech.kwik.core.packet.VersionNegotiationPacket;
+import tech.kwik.core.packet.*;
 import tech.kwik.core.server.ServerConnectionConfig;
 import tech.kwik.core.server.ServerConnectionFactory;
 import tech.kwik.core.test.ByteUtils;
@@ -58,12 +50,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -193,7 +180,7 @@ class ConnectionCreatorTest {
 
     //region initial packets
     @Test
-    void serverReceivingValidInitialShouldCreateNewConnection() throws Exception {
+    void serverReceivingValidInitialShouldCreateNewConnectionWith() throws Exception {
         // Given
         ServerConnectionImpl connection = createMockServerConnection();
         ServerConnectionFactory connectionFactory = installServerConnectionFactoryReturning(connection);
@@ -208,7 +195,21 @@ class ConnectionCreatorTest {
     }
 
     @Test
-    void receivingDuplicateInitialShouldNotCreateNewConnection() throws Exception {
+    void newConnectionShouldGetAntiAmplificationLimitForCompleteDatagram() throws Exception {
+        // Given
+        ServerConnectionImpl connection = createMockServerConnection();
+        installServerConnectionFactoryReturning(connection);
+        byte[] datagram = ByteUtils.hexToBytes(validInitialAsHex());
+
+        // When
+        process(ByteBuffer.wrap(datagram));
+
+        // Then
+        verify(connection).increaseAntiAmplificationLimit(datagram.length);
+    }
+
+    @Test
+    void receivingDuplicateInitialShouldNotCreateNewConnectionWith() throws Exception {
         // Given
         byte[] orginalDcid = ByteUtils.hexToBytes("f8e39b14d954c988");
         ServerConnectionImpl connection = mock(ServerConnectionImpl.class);
@@ -217,6 +218,9 @@ class ConnectionCreatorTest {
         when(connection.getOriginalDestinationConnectionId()).thenReturn(orginalDcid);
 
         var connectionFactory = installServerConnectionFactoryReturning(connection);
+        ServerConnectionProxy connectionProxy = mock(ServerConnectionProxy.class);
+        when(connectionFactory.createServerConnectionProxy(any(ServerConnectionImpl.class), any(List.class), any(ByteBuffer.class), any(PacketMetaData.class)))
+                .thenReturn(connectionProxy);
 
         ByteBuffer buffer = ByteBuffer.wrap(ByteUtils.hexToBytes(validInitialAsHex()));
 
@@ -228,7 +232,11 @@ class ConnectionCreatorTest {
 
         // When
         process(buffer);
+
+        // Then
         verify(connectionFactory, never()).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), any(byte[].class), any(), any());
+        // But the second (duplicate) packet should be passed to the proxy
+        verify(connectionProxy).parsePackets(anyInt(), any(), argThat(data -> data.position() == 0 && data.remaining() == buffer.limit()), eq(clientAddress));
     }
 
     @Test
@@ -264,15 +272,29 @@ class ConnectionCreatorTest {
     void whenServerIsNotAcceptingNewConnectionsInitialInDatagramSmallerThan1200ShouldBeDiscarded() throws Exception {
         // Given
         connectionCreator.stopAcceptingNewConnections();
-        byte[] validInitial = ByteUtils.hexToBytes(validInitialAsHex());
-        assert validInitial.length >= 1200;
-        ByteBuffer tooSmallDatagram = ByteBuffer.wrap(Arrays.copyOf(validInitial, 1199));
+        // A valid initial, so that the only reason for not responding is the datagram size
+        byte[] validInitialWithoutPadding = TestUtils.createValidInitialNoPadding(Version.getDefault());
+        assert validInitialWithoutPadding.length < 1200;
 
         // When
-        process(tooSmallDatagram);
+        process(ByteBuffer.wrap(validInitialWithoutPadding));
 
         // Then
         verify(serverSocket, never()).send(any(DatagramPacket.class));
+    }
+
+    @Test
+    void validInitialInDatagramSmallerThan1200ShouldNotCreateConnection() throws Exception {
+        // Given
+        byte[] validInitialWithoutPadding = TestUtils.createValidInitialNoPadding(Version.getDefault());
+        assert validInitialWithoutPadding.length < 1200;
+
+        // When
+        process(ByteBuffer.wrap(validInitialWithoutPadding));
+
+        // Then
+        assertThat(connectionRegistry.getAllConnections()).isEmpty();
+        verify(connectionFactory, never()).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), any(byte[].class), any(), any());
     }
 
     @Test
@@ -280,6 +302,34 @@ class ConnectionCreatorTest {
         // When
         process(createInvalidClientInitial(odcid, null));
         testExecutor.check();
+
+        // Then
+        assertThat(connectionRegistry.getAllConnections()).isEmpty();
+        verify(connectionFactory, never()).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), any(byte[].class), any(), any());
+    }
+
+    @Test
+    void initialWithAckFrameShouldNotCreateConnection() throws Exception {
+        // Given
+        // https://www.rfc-editor.org/rfc/rfc9000.html#section-12.4: ACK is allowed in Initial packets, but makes no sense in a client's first flight
+        ByteBuffer initial = createClientInitial(odcid, null, List.of(new AckFrame(0)));
+
+        // When
+        process(initial);
+
+        // Then
+        assertThat(connectionRegistry.getAllConnections()).isEmpty();
+        verify(connectionFactory, never()).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), any(byte[].class), any(), any());
+    }
+
+    @Test
+    void initialWithConnectionCloseFrameShouldNotCreateConnection() throws Exception {
+        // Given
+        // https://www.rfc-editor.org/rfc/rfc9000.html#section-12.4: CONNECTION_CLOSE is allowed in Initial packets, but makes no sense in a client's first flight
+        ByteBuffer initial = createClientInitial(odcid, null, List.of(new ConnectionCloseFrame(Version.getDefault())));
+
+        // When
+        process(initial);
 
         // Then
         assertThat(connectionRegistry.getAllConnections()).isEmpty();
@@ -411,20 +461,6 @@ class ConnectionCreatorTest {
         captureSentRetryPacket();
         assertThat(connectionRegistry.getAllConnections()).isEmpty();
         verify(connectionFactory, never()).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), any(byte[].class), any(), any());
-    }
-
-    @Test
-    void whenRetryIsRequiredInvalidInitialWithoutTokenShouldBeDroppedWithoutRetry() throws Exception {
-        // Given
-        createRetryRequiringConnectionCreator();
-
-        // When
-        process(createInvalidClientInitial(odcid, null));
-        testExecutor.check();
-
-        // Then
-        verify(serverSocket, never()).send(any(DatagramPacket.class));
-        assertThat(connectionRegistry.getAllConnections()).isEmpty();
     }
 
     @Test
@@ -569,7 +605,7 @@ class ConnectionCreatorTest {
 
     private ConnectionCreator createConnectionCreator(ExecutorService executorService) {
         return new ConnectionCreator(connectionRegistry, config, connectionFactory,
-                List.of(QuicConnection.QuicVersion.V1), serverSocket, log, executorService, context);
+                List.of(QuicConnection.QuicVersion.V1), serverSocket, log, executorService);
     }
 
     private void createRetryRequiringConnectionCreator() {

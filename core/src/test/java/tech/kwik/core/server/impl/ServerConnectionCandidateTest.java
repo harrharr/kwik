@@ -197,6 +197,7 @@ class ServerConnectionCandidateTest {
             byte[] packetData = createInitialPacketBytes(scid, odcid, i, List.of(cryptoFrames[i]));
             datagramData.put(packetData);
         }
+        datagramData.rewind();
 
         ServerConnectionCandidate connectionCandidate = new ServerConnectionCandidate(context, version, clientAddress, scid, odcid, serverConnectionFactory, connectionRegistry, null, logger);
 
