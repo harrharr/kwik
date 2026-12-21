@@ -29,13 +29,18 @@ public class ServerConnectorStatistics implements ServerConnectorStatisticsMBean
     private final IntSupplier connectionDroppedPacketsCount;
     private final DoubleSupplier averageConnectionReceiveQueueSize;
     private final IntSupplier maxConnectionReceiveQueueSize;
+    private final IntSupplier connectionCreationQueueSize;
+    private final IntSupplier connectionCreationDroppedPacketsCount;
 
     public ServerConnectorStatistics(Receiver receiver, IntSupplier connectionDroppedPacketsCount,
-                                     DoubleSupplier averageConnectionReceiveQueueSize, IntSupplier maxConnectionReceiveQueueSize) {
+                                     DoubleSupplier averageConnectionReceiveQueueSize, IntSupplier maxConnectionReceiveQueueSize,
+                                     IntSupplier connectionCreationQueueSize, IntSupplier connectionCreationDroppedPacketsCount) {
         this.receiver = receiver;
         this.connectionDroppedPacketsCount = connectionDroppedPacketsCount;
         this.averageConnectionReceiveQueueSize = averageConnectionReceiveQueueSize;
         this.maxConnectionReceiveQueueSize = maxConnectionReceiveQueueSize;
+        this.connectionCreationQueueSize = connectionCreationQueueSize;
+        this.connectionCreationDroppedPacketsCount = connectionCreationDroppedPacketsCount;
     }
 
     @Override
@@ -61,5 +66,15 @@ public class ServerConnectorStatistics implements ServerConnectorStatisticsMBean
     @Override
     public int getMaxConnectionReceiveQueueSize() {
         return maxConnectionReceiveQueueSize.getAsInt();
+    }
+
+    @Override
+    public int getConnectionCreationQueueSize() {
+        return connectionCreationQueueSize.getAsInt();
+    }
+
+    @Override
+    public int getConnectionCreationDroppedPacketsCount() {
+        return connectionCreationDroppedPacketsCount.getAsInt();
     }
 }

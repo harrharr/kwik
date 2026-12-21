@@ -46,10 +46,11 @@ import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 
@@ -63,7 +64,8 @@ import static tech.kwik.core.common.EncryptionLevel.Initial;
  * <p>
  * The server connector hands every long header packet with an unknown destination connection ID to this class. Each
  * packet is queued and processed on a single dedicated thread, so the expensive work (decrypting and validating initial
- * packets, creating connections) does not block the server's receive loop.
+ * packets, creating connections) does not block the server's receive loop. The queue has a limited capacity: when it
+ * is full, newly received packets are dropped, which is no different from packet loss in the network.
  * <p>
  * For each packet, it does one of the following:
  * <ul>
@@ -85,24 +87,30 @@ import static tech.kwik.core.common.EncryptionLevel.Initial;
  */
 public class ConnectionCreator {
 
+    public static final int DEFAULT_QUEUE_CAPACITY = 256;  // * 1500 => 384 KB of datagrams waiting to be processed
+
     private final List<Integer> supportedVersionIds;
     private final ServerConnectionRegistryImpl connectionRegistry;
     private final ServerConnectionFactory serverConnectionFactory;
     private final List<QuicConnection.QuicVersion> supportedVersions;
     private final DatagramSocket serverSocket;
     private final Logger log;
-    private final ExecutorService executorService;
+    private final ThreadPoolExecutor executorService;
+    private final AtomicInteger droppedPacketsCounter = new AtomicInteger();
     private final RetryTokenManager retryTokenManager;
     private final ReentrantLock connectionCreationLock = new ReentrantLock();
     private volatile boolean acceptingNewConnections;
 
-    public ConnectionCreator(ServerConnectionRegistryImpl connectionRegistry, ServerConnectionConfig configuration, ServerConnectionFactory serverConnectionFactory, List<QuicConnection.QuicVersion> supportedVersions, DatagramSocket serverSocket, Logger log) {
+    /**
+     * @param queueCapacity  the maximum number of received packets waiting to be processed; when the queue is full,
+     *                       newly received packets are dropped
+     */
+    public ConnectionCreator(ServerConnectionRegistryImpl connectionRegistry, ServerConnectionConfig configuration, ServerConnectionFactory serverConnectionFactory, List<QuicConnection.QuicVersion> supportedVersions, DatagramSocket serverSocket, int queueCapacity, Logger log) {
         this(connectionRegistry, configuration, serverConnectionFactory, supportedVersions, serverSocket, log,
-                Executors.newSingleThreadExecutor(new DaemonThreadFactory("connection-creator"))
-        );
+                createExecutor(queueCapacity));
     }
 
-    ConnectionCreator(ServerConnectionRegistryImpl connectionRegistry, ServerConnectionConfig configuration, ServerConnectionFactory serverConnectionFactory, List<QuicConnection.QuicVersion> supportedVersions, DatagramSocket serverSocket, Logger log, ExecutorService executorService) {
+    ConnectionCreator(ServerConnectionRegistryImpl connectionRegistry, ServerConnectionConfig configuration, ServerConnectionFactory serverConnectionFactory, List<QuicConnection.QuicVersion> supportedVersions, DatagramSocket serverSocket, Logger log, ThreadPoolExecutor executorService) {
         this.connectionRegistry = connectionRegistry;
         this.serverConnectionFactory = serverConnectionFactory;
         this.supportedVersions = supportedVersions;
@@ -119,13 +127,37 @@ public class ConnectionCreator {
                 new RetryTokenManager(configuration.connectionIdLength()): null;
     }
 
+    /**
+     * Creates an executor with a single thread and a queue with the given capacity. When the queue is full, the executor
+     * rejects new tasks.
+     */
+    private static ThreadPoolExecutor createExecutor(int queueCapacity) {
+        return new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(queueCapacity),
+                new DaemonThreadFactory("connection-creator"));
+    }
+
     public void processLongHeaderPacket(InetSocketAddress clientAddress, ByteBuffer data) {
         try {
-            executorService.submit(new PacketData(clientAddress, data));
+            executorService.execute(new PacketData(clientAddress, data));
         }
         catch (RejectedExecutionException e) {
+            droppedPacketsCounter.incrementAndGet();
             log.warn("Discarding packet from " + clientAddress + " because connection creation is overloaded");
         }
+    }
+
+    /**
+     * @return the number of received packets that were dropped because the queue was full
+     */
+    public int getDroppedPacketsCount() {
+        return droppedPacketsCounter.get();
+    }
+
+    /**
+     * @return the number of received packets waiting to be processed
+     */
+    public int getQueueSize() {
+        return executorService.getQueue().size();
     }
 
     public void startAcceptingNewConnections() {

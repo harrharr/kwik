@@ -50,4 +50,16 @@ public interface ServerConnectorStatisticsMBean {
      * connection; queue sizes are only sampled when {@link #getAverageConnectionReceiveQueueSize()} is read
      */
     int getMaxConnectionReceiveQueueSize();
+
+    /**
+     * @return the number of received packets that do not belong to an existing connection (such as initial packets),
+     * currently waiting to be processed by the connection creator
+     */
+    int getConnectionCreationQueueSize();
+
+    /**
+     * @return the number of received packets that do not belong to an existing connection (such as initial packets),
+     * that were dropped because the connection creation queue was full
+     */
+    int getConnectionCreationDroppedPacketsCount();
 }

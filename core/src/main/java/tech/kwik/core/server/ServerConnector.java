@@ -141,6 +141,17 @@ public interface ServerConnector extends AutoCloseable {
          */
         Builder withConnectionReceiveQueueCapacity(int capacity);
 
+        /**
+         * Sets the capacity of the queue that holds received packets that do not belong to an existing connection (such
+         * as initial packets that may create a new connection) until they are processed. When the queue is full, newly
+         * received packets for new connections are dropped. If this method is not called, the default capacity of 256
+         * packets is used.
+         * @param capacity  the maximum number of packets in the connection creation queue, must be positive
+         * @return  the builder
+         * @throws IllegalArgumentException  if the capacity is not positive
+         */
+        Builder withConnectionCreationQueueCapacity(int capacity);
+
         Builder withLogger(Logger log);
 
         /**

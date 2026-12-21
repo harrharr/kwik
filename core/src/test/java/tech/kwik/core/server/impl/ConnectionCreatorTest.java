@@ -353,13 +353,8 @@ class ConnectionCreatorTest {
     @Test
     void whenExecutorRejectsPacketProcessingNoExceptionShouldBeThrown() throws Exception {
         // Given
-        ExecutorService executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1));
         CountDownLatch blockWorkerThread = new CountDownLatch(1);
-        executor.submit(() -> {
-            // Occupies the only thread, so submitted packets must wait in the queue
-            blockWorkerThread.await();
-            return null;
-        });
+        ThreadPoolExecutor executor = createBlockedExecutorWithQueueCapacity(1, blockWorkerThread);
         connectionCreator = createConnectionCreator(executor);
         connectionCreator.startAcceptingNewConnections();
 
@@ -374,10 +369,52 @@ class ConnectionCreatorTest {
             assertThatCode(() -> process(secondInitialPacket)).doesNotThrowAnyException();
         }
         finally {
-            blockWorkerThread.countDown();
-            // Let the queued packet be processed before the test ends, as it uses the (not thread-safe) test executor
-            executor.shutdown();
-            executor.awaitTermination(1, TimeUnit.SECONDS);
+            releaseAndAwaitTermination(executor, blockWorkerThread);
+        }
+    }
+
+    @Test
+    void packetsWaitingToBeProcessedShouldBeReportedAsQueueSize() throws Exception {
+        // Given
+        CountDownLatch blockWorkerThread = new CountDownLatch(1);
+        ThreadPoolExecutor executor = createBlockedExecutorWithQueueCapacity(4, blockWorkerThread);
+        connectionCreator = createConnectionCreator(executor);
+        connectionCreator.startAcceptingNewConnections();
+
+        try {
+            // When
+            process(ByteBuffer.wrap(ByteUtils.hexToBytes(validInitialAsHex())));
+            process(ByteBuffer.wrap(ByteUtils.hexToBytes(validInitialAsHex())));
+
+            // Then
+            assertThat(connectionCreator.getQueueSize()).isEqualTo(2);
+        }
+        finally {
+            releaseAndAwaitTermination(executor, blockWorkerThread);
+        }
+    }
+
+    @Test
+    void packetsRejectedBecauseQueueIsFullShouldBeCountedAsDropped() throws Exception {
+        // Given
+        CountDownLatch blockWorkerThread = new CountDownLatch(1);
+        ThreadPoolExecutor executor = createBlockedExecutorWithQueueCapacity(1, blockWorkerThread);
+        connectionCreator = createConnectionCreator(executor);
+        connectionCreator.startAcceptingNewConnections();
+
+        try {
+            process(ByteBuffer.wrap(ByteUtils.hexToBytes(validInitialAsHex())));  // Fills the queue
+
+            // When
+            process(ByteBuffer.wrap(ByteUtils.hexToBytes(validInitialAsHex())));
+            process(ByteBuffer.wrap(ByteUtils.hexToBytes(validInitialAsHex())));
+
+            // Then
+            assertThat(connectionCreator.getDroppedPacketsCount()).isEqualTo(2);
+            assertThat(connectionCreator.getQueueSize()).isEqualTo(1);
+        }
+        finally {
+            releaseAndAwaitTermination(executor, blockWorkerThread);
         }
     }
 
@@ -385,7 +422,7 @@ class ConnectionCreatorTest {
     void exceptionWhileProcessingPacketShouldBeLogged() throws Exception {
         // Given
         log = mock(Logger.class);
-        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
         connectionCreator = createConnectionCreator(executor);
         RuntimeException processingError = new RuntimeException("processing failed");
         doThrow(processingError).when(serverSocket).send(any(DatagramPacket.class));
@@ -603,7 +640,7 @@ class ConnectionCreatorTest {
         connectionCreator.processLongHeaderPacket(clientAddress, ByteBuffer.wrap(buffer.array(), 0, buffer.limit()));
     }
 
-    private ConnectionCreator createConnectionCreator(ExecutorService executorService) {
+    private ConnectionCreator createConnectionCreator(ThreadPoolExecutor executorService) {
         return new ConnectionCreator(connectionRegistry, config, connectionFactory,
                 List.of(QuicConnection.QuicVersion.V1), serverSocket, log, executorService);
     }
@@ -655,13 +692,34 @@ class ConnectionCreatorTest {
         return retryPacket;
     }
 
-    private ExecutorService createSameThreadExecutor() {
-        ExecutorService executor = mock(ExecutorService.class);
-        when(executor.submit(any(Runnable.class))).thenAnswer(i -> {
-            ((Runnable) i.getArgument(0)).run();
-            return null;
+    private ThreadPoolExecutor createSameThreadExecutor() {
+        return new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>()) {
+            @Override
+            public void execute(Runnable command) {
+                command.run();
+            }
+        };
+    }
+
+    private ThreadPoolExecutor createBlockedExecutorWithQueueCapacity(int queueCapacity, CountDownLatch blockWorkerThread) {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(queueCapacity));
+        executor.execute(() -> {
+            // Occupies the only thread, so submitted packets must wait in the queue
+            try {
+                blockWorkerThread.await();
+            }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         });
         return executor;
+    }
+
+    private void releaseAndAwaitTermination(ThreadPoolExecutor executor, CountDownLatch blockWorkerThread) throws InterruptedException {
+        blockWorkerThread.countDown();
+        // Let the queued packets be processed before the test ends, as they use the (not thread-safe) test executor
+        executor.shutdown();
+        executor.awaitTermination(1, TimeUnit.SECONDS);
     }
 
     private ServerConnectionFactory installServerConnectionFactoryReturning(ServerConnectionImpl connection) throws Exception {
