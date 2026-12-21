@@ -67,7 +67,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the connection creator and the connection handle them together.
  */
 @Timeout(30)
-class ServerConnectorInitialPacketsTest {
+class ServerConnectorInitialPacketsIntegrationTest {
 
     private static final String ALPN = "test-initials";
 

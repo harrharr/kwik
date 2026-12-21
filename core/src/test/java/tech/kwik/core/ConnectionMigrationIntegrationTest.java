@@ -46,7 +46,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * End-to-end test of client-initiated connection migration, over real UDP sockets on the loopback interface.
  */
-class ConnectionMigrationTest {
+class ConnectionMigrationIntegrationTest {
 
     private static final String MIGRATION_PROPERTY = "tech.kwik.server.connection-migration.enabled";
 
