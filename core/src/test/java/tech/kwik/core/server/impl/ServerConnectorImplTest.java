@@ -255,8 +255,8 @@ class ServerConnectorImplTest {
         when(connection2.getQueueSize()).thenReturn(4);
         connectionRegistry.registerConnection(connection2, new byte[] { 2, 1 });
 
-        // A candidate has no queue, so it should not be counted
-        connectionRegistry.registerConnection(mock(ServerConnectionCandidate.class), new byte[] { 3, 1 });
+        // A proxy that is not a connection thread (like the one registered with the original DCID) has no queue of its own, so it should not be counted
+        connectionRegistry.registerConnection(mock(InitialPacketFilterProxy.class), new byte[] { 3, 1 });
 
         // When
         double average = server.getAverageConnectionQueueSize();

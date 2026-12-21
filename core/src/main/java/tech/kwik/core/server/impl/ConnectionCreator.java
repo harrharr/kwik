@@ -57,6 +57,32 @@ import static tech.kwik.core.QuicConstants.TransportErrorCode.CONNECTION_REFUSED
 import static tech.kwik.core.QuicConstants.TransportErrorCode.INVALID_TOKEN;
 import static tech.kwik.core.common.EncryptionLevel.Initial;
 
+/**
+ * Handles long header packets that do not belong to an existing connection and creates new server connections for
+ * valid initial packets.
+ * <p>
+ * The server connector hands every long header packet with an unknown destination connection ID to this class. Each
+ * packet is queued and processed on a single dedicated thread, so the expensive work (decrypting and validating initial
+ * packets, creating connections) does not block the server's receive loop.
+ * <p>
+ * For each packet, it does one of the following:
+ * <ul>
+ *     <li>For an unsupported version, it sends a Version Negotiation packet, if the datagram is large enough.</li>
+ *     <li>An initial packet in a datagram smaller than 1200 bytes is dropped.</li>
+ *     <li>For a valid initial packet, it creates a new connection, registers it with the connection registry (with
+ *     both the server-generated connection ID and the client's original destination connection ID) and passes the
+ *     datagram to the new connection for processing.</li>
+ *     <li>When retry is required, it first checks the retry token of the initial packet: it sends a Retry packet when
+ *     the packet has no token, and an Initial packet with an INVALID_TOKEN error when the token is invalid. No state
+ *     is kept for this, as retry tokens are self-contained.</li>
+ *     <li>When the server is not accepting new connections, it sends an Initial packet with a CONNECTION_REFUSED
+ *     error.</li>
+ *     <li>A 0-RTT packet is passed to its connection when that connection was created after the packet was queued;
+ *     otherwise, and for any other packet, the packet is dropped.</li>
+ * </ul>
+ * The INVALID_TOKEN and CONNECTION_REFUSED responses are only sent in reply to initial packets that are valid, so
+ * invalid packets do not trigger them.
+ */
 public class ConnectionCreator {
 
     private final List<Integer> supportedVersionIds;

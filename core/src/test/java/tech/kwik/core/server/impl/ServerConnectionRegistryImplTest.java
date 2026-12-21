@@ -156,9 +156,9 @@ class ServerConnectionRegistryImplTest {
     }
 
     void registerConnectionWithOriginalAndInitialConnectionId(byte[] originalDcid, byte[] connectionId) {
-        ServerConnectionCandidate serverConnectionCandidate = mock(ServerConnectionCandidate.class);
-        when(serverConnectionCandidate.getOriginalDestinationConnectionId()).thenReturn(originalDcid);
-        serverConnectionRegistry.registerConnection(serverConnectionCandidate, originalDcid);
+        InitialPacketFilterProxy initialPacketFilterProxy = mock(InitialPacketFilterProxy.class);
+        when(initialPacketFilterProxy.getOriginalDestinationConnectionId()).thenReturn(originalDcid);
+        serverConnectionRegistry.registerConnection(initialPacketFilterProxy, originalDcid);
 
         ServerConnectionProxy serverConnectionProxy = mock(ServerConnectionProxy.class);
         when(serverConnectionProxy.getOriginalDestinationConnectionId()).thenReturn(originalDcid);
