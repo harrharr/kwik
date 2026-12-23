@@ -152,6 +152,17 @@ public interface ServerConnector extends AutoCloseable {
          */
         Builder withConnectionCreationQueueCapacity(int capacity);
 
+        /**
+         * Sets the maximum number of connections this server connector maintains at the same time. When the maximum
+         * is reached, a client trying to set up a new connection receives an Initial packet with a CONNECTION_REFUSED
+         * error. Connections that are closing or draining still count until they are terminated. If this method is not
+         * called, the default maximum of 1,000 connections is used.
+         * @param maxConnections  the maximum number of connections, must be positive
+         * @return  the builder
+         * @throws IllegalArgumentException  if the maximum is not positive
+         */
+        Builder withMaxConnections(int maxConnections);
+
         Builder withLogger(Logger log);
 
         /**

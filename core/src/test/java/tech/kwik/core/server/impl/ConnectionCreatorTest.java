@@ -635,14 +635,128 @@ class ConnectionCreatorTest {
     }
     //endregion
 
+    //region max connections
+    @Test
+    void whenMaximumNumberOfConnectionsIsReachedNewConnectionShouldBeRefused() throws Exception {
+        // Given
+        createConnectionCreatorWithMaxConnections(1);
+        process(createClientInitial(odcid, null));
+        clearInvocations(connectionFactory);
+
+        // When
+        byte[] otherDcid = new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 };
+        process(createClientInitial(otherDcid, null));
+
+        // Then
+        verify(connectionFactory, never()).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), any(byte[].class), any(), any());
+        verify(serverSocket).send(argThat(data -> isInitialWithConnectionCloseFrameWithError(data.getData(), otherDcid, QuicConstants.TransportErrorCode.CONNECTION_REFUSED.value)));
+    }
+
+    @Test
+    void whenMaximumNumberOfConnectionsIsReachedInitialForExistingConnectionShouldNotBeRefused() throws Exception {
+        // Given
+        createConnectionCreatorWithMaxConnections(1);
+        ByteBuffer initial = createClientInitial(odcid, null);
+        process(initial);
+        clearInvocations(connectionFactory);
+
+        // When
+        process(initial);
+
+        // Then
+        verify(connectionFactory, never()).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), any(byte[].class), any(), any());
+        verify(serverSocket, never()).send(any(DatagramPacket.class));
+        assertThat(connectionCreator.getRefusedConnectionsCount()).isEqualTo(0);
+    }
+
+    @Test
+    void whenConnectionIsClosedNewConnectionCanBeCreatedAgain() throws Exception {
+        // Given
+        createConnectionCreatorWithMaxConnections(1);
+        process(createClientInitial(odcid, null));
+        clearInvocations(connectionFactory);
+
+        // When
+        connectionCreator.connectionClosed();
+        process(createClientInitial(new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 }, null));
+
+        // Then
+        verify(connectionFactory).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), any(byte[].class), any(), any());
+        verify(serverSocket, never()).send(any(DatagramPacket.class));
+    }
+
+    @Test
+    void connectionCountAndRefusedConnectionsCountShouldReflectCreatedAndRefusedConnections() throws Exception {
+        // Given
+        createConnectionCreatorWithMaxConnections(1);
+
+        // When
+        process(createClientInitial(odcid, null));
+        process(createClientInitial(new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 }, null));
+        process(createClientInitial(new byte[] { 0x02, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 }, null));
+
+        // Then
+        assertThat(connectionCreator.getConnectionCount()).isEqualTo(1);
+        assertThat(connectionCreator.getRefusedConnectionsCount()).isEqualTo(2);
+
+        // When
+        connectionCreator.connectionClosed();
+
+        // Then
+        assertThat(connectionCreator.getConnectionCount()).isEqualTo(0);
+    }
+
+    @Test
+    void whenServerIsNotAcceptingNewConnectionsRefusedConnectionShouldNotBeCounted() throws Exception {
+        // Given
+        connectionCreator.stopAcceptingNewConnections();
+
+        // When
+        process(createClientInitial(odcid, null));
+
+        // Then
+        assertThat(connectionCreator.getRefusedConnectionsCount()).isEqualTo(0);
+    }
+
+    @Test
+    void whenRetryIsRequiredAndMaximumNumberOfConnectionsIsReachedInitialWithValidTokenShouldBeRefused() throws Exception {
+        // Given
+        config = createConfig(true);
+        createConnectionCreatorWithMaxConnections(1);
+        byte[] firstRetryScid = retryTokenManager.generateRetrySourceConnectionId();
+        process(createClientInitial(firstRetryScid, retryTokenManager.createToken(clientAddress, odcid, firstRetryScid)));
+        clearInvocations(connectionFactory);
+
+        // When
+        byte[] otherOdcid = new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 };
+        byte[] retryScid = retryTokenManager.generateRetrySourceConnectionId();
+        process(createClientInitial(retryScid, retryTokenManager.createToken(clientAddress, otherOdcid, retryScid)));
+
+        // Then
+        verify(connectionFactory, never()).createNewConnection(any(Version.class), any(InetSocketAddress.class), any(byte[].class), any(byte[].class), any(), any());
+        verify(serverSocket).send(argThat(data -> isInitialWithConnectionCloseFrameWithError(data.getData(), retryScid, QuicConstants.TransportErrorCode.CONNECTION_REFUSED.value)));
+    }
+    //endregion
+
     //region helper methods
     private void process(ByteBuffer buffer) {
         connectionCreator.processLongHeaderPacket(clientAddress, ByteBuffer.wrap(buffer.array(), 0, buffer.limit()));
     }
 
     private ConnectionCreator createConnectionCreator(ThreadPoolExecutor executorService) {
+        return createConnectionCreator(executorService, ConnectionCreator.DEFAULT_MAX_CONNECTIONS);
+    }
+
+    private ConnectionCreator createConnectionCreator(ThreadPoolExecutor executorService, int maxConnections) {
         return new ConnectionCreator(connectionRegistry, config, connectionFactory,
-                List.of(QuicConnection.QuicVersion.V1), serverSocket, log, executorService);
+                List.of(QuicConnection.QuicVersion.V1), serverSocket, maxConnections, log, executorService);
+    }
+
+    private void createConnectionCreatorWithMaxConnections(int maxConnections) {
+        connectionCreator.shutdown();
+        connectionCreator = createConnectionCreator(createSameThreadExecutor(), maxConnections);
+        connectionCreator.startAcceptingNewConnections();
+        retryTokenManager = connectionCreator.getRetryTokenManager();
     }
 
     private void createRetryRequiringConnectionCreator() {

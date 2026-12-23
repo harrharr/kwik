@@ -78,6 +78,8 @@ import static tech.kwik.core.common.EncryptionLevel.Initial;
  *     is kept for this, as retry tokens are self-contained.</li>
  *     <li>When the server is not accepting new connections, it sends an Initial packet with a CONNECTION_REFUSED
  *     error.</li>
+ *     <li>When the maximum number of connections is reached, it sends an Initial packet with a CONNECTION_REFUSED
+ *     error, unless the packet belongs to a connection that was created after the packet was queued.</li>
  *     <li>A 0-RTT packet is passed to its connection when that connection was created after the packet was queued;
  *     otherwise, and for any other packet, the packet is dropped.</li>
  * </ul>
@@ -87,6 +89,7 @@ import static tech.kwik.core.common.EncryptionLevel.Initial;
 public class ConnectionCreator {
 
     public static final int DEFAULT_QUEUE_CAPACITY = 256;  // * 1500 => 384 KB of datagrams waiting to be processed
+    public static final int DEFAULT_MAX_CONNECTIONS = 1_000;
 
     private final List<Integer> supportedVersionIds;
     private final ServerConnectionRegistryImpl connectionRegistry;
@@ -98,22 +101,28 @@ public class ConnectionCreator {
     private final AtomicInteger droppedPacketsCounter = new AtomicInteger();
     private final RetryTokenManager retryTokenManager;
     private final ReentrantLock connectionCreationLock = new ReentrantLock();
+    private final int maxConnections;
+    // Only incremented by the (single) connection creator thread, so checking the limit and incrementing need no lock.
+    private final AtomicInteger connectionCount = new AtomicInteger();
+    private final AtomicInteger refusedConnectionsCounter = new AtomicInteger();
     private volatile boolean acceptingNewConnections;
 
     /**
      * @param queueCapacity  the maximum number of received packets waiting to be processed; when the queue is full,
      *                       newly received packets are dropped
+     * @param maxConnections  the maximum number of connections; when reached, new connections are refused
      */
-    public ConnectionCreator(ServerConnectionRegistryImpl connectionRegistry, ServerConnectionConfig configuration, ServerConnectionFactory serverConnectionFactory, List<QuicConnection.QuicVersion> supportedVersions, DatagramSocket serverSocket, int queueCapacity, Logger log) {
-        this(connectionRegistry, configuration, serverConnectionFactory, supportedVersions, serverSocket, log,
+    public ConnectionCreator(ServerConnectionRegistryImpl connectionRegistry, ServerConnectionConfig configuration, ServerConnectionFactory serverConnectionFactory, List<QuicConnection.QuicVersion> supportedVersions, DatagramSocket serverSocket, int queueCapacity, int maxConnections, Logger log) {
+        this(connectionRegistry, configuration, serverConnectionFactory, supportedVersions, serverSocket, maxConnections, log,
                 createExecutor(queueCapacity));
     }
 
-    ConnectionCreator(ServerConnectionRegistryImpl connectionRegistry, ServerConnectionConfig configuration, ServerConnectionFactory serverConnectionFactory, List<QuicConnection.QuicVersion> supportedVersions, DatagramSocket serverSocket, Logger log, ThreadPoolExecutor executorService) {
+    ConnectionCreator(ServerConnectionRegistryImpl connectionRegistry, ServerConnectionConfig configuration, ServerConnectionFactory serverConnectionFactory, List<QuicConnection.QuicVersion> supportedVersions, DatagramSocket serverSocket, int maxConnections, Logger log, ThreadPoolExecutor executorService) {
         this.connectionRegistry = connectionRegistry;
         this.serverConnectionFactory = serverConnectionFactory;
         this.supportedVersions = supportedVersions;
         this.serverSocket = serverSocket;
+        this.maxConnections = maxConnections;
         this.log = log;
         this.executorService = executorService;
 
@@ -157,6 +166,28 @@ public class ConnectionCreator {
      */
     public int getQueueSize() {
         return executorService.getQueue().size();
+    }
+
+    /**
+     * @return the number of connections created by this connection creator that have not yet been closed
+     */
+    public int getConnectionCount() {
+        return connectionCount.get();
+    }
+
+    /**
+     * @return the number of new connections that were refused (with a CONNECTION_REFUSED error) because the maximum
+     * number of connections was reached; refusals while the server is not accepting new connections are not counted
+     */
+    public int getRefusedConnectionsCount() {
+        return refusedConnectionsCounter.get();
+    }
+
+    /**
+     * Must be called (exactly once) for each connection created by this connection creator, when it is closed.
+     */
+    public void connectionClosed() {
+        connectionCount.decrementAndGet();
     }
 
     public void startAcceptingNewConnections() {
@@ -252,7 +283,17 @@ public class ConnectionCreator {
             Optional<ServerConnectionProxy> existingConnection = connectionRegistry.isExistingConnection(clientAddress, initialPacket.getDestinationConnectionId());
             if (! existingConnection.isPresent()) {
                 if (acceptingNewConnections) {
-                    createAndRegisterConnectionWith(initialPacket, clientAddress, validatedOriginalDcid, data, metaData);
+                    // Checked only after looking up an existing connection, as packets for a connection that was
+                    // created after the packet was queued must not be refused.
+                    if (connectionCount.get() < maxConnections) {
+                        createAndRegisterConnectionWith(initialPacket, clientAddress, validatedOriginalDcid, data, metaData);
+                    }
+                    else {
+                        log.debug("Refusing new connection: maximum number of connections reached");
+                        refusedConnectionsCounter.incrementAndGet();
+                        respondToConnectionRefused(initialPacket.getVersion().getId(), initialPacket.getDestinationConnectionId(),
+                                initialPacket.getSourceConnectionId(), clientAddress);
+                    }
                 }
             }
             else {
@@ -294,6 +335,7 @@ public class ConnectionCreator {
         // Register connection with original destination connection ID, but allow this path only for initial packets
         InitialPacketFilterProxy filter = new InitialPacketFilterProxy(connectionThread, quicVersion, log);
         connectionRegistry.registerConnection(filter, dcid);
+        connectionCount.incrementAndGet();
 
         return connectionThread;
     }

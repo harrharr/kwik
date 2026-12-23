@@ -242,6 +242,14 @@ class ServerConnectorImplTest {
         assertThatThrownBy(() -> ServerConnector.builder().withConnectionCreationQueueCapacity(-1))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void maxConnectionsMustBePositive() {
+        assertThatThrownBy(() -> ServerConnector.builder().withMaxConnections(0))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> ServerConnector.builder().withMaxConnections(-1))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
     //endregion
 
     //region average connection queue size

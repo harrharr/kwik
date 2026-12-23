@@ -62,4 +62,16 @@ public interface ServerConnectorStatisticsMBean {
      * that were dropped because the connection creation queue was full
      */
     int getConnectionCreationDroppedPacketsCount();
+
+    /**
+     * @return the current number of connections, including connections that are still closing or draining
+     */
+    int getConnectionCount();
+
+    /**
+     * @return the number of new connections that were refused (with a CONNECTION_REFUSED error) because the maximum
+     * number of connections was reached; refusals while the server is not accepting new connections (e.g. because it
+     * is closing) are not counted
+     */
+    int getRefusedConnectionsCount();
 }

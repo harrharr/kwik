@@ -31,16 +31,21 @@ public class ServerConnectorStatistics implements ServerConnectorStatisticsMBean
     private final IntSupplier maxConnectionReceiveQueueSize;
     private final IntSupplier connectionCreationQueueSize;
     private final IntSupplier connectionCreationDroppedPacketsCount;
+    private final IntSupplier connectionCount;
+    private final IntSupplier refusedConnectionsCount;
 
     public ServerConnectorStatistics(Receiver receiver, IntSupplier connectionDroppedPacketsCount,
                                      DoubleSupplier averageConnectionReceiveQueueSize, IntSupplier maxConnectionReceiveQueueSize,
-                                     IntSupplier connectionCreationQueueSize, IntSupplier connectionCreationDroppedPacketsCount) {
+                                     IntSupplier connectionCreationQueueSize, IntSupplier connectionCreationDroppedPacketsCount,
+                                     IntSupplier connectionCount, IntSupplier refusedConnectionsCount) {
         this.receiver = receiver;
         this.connectionDroppedPacketsCount = connectionDroppedPacketsCount;
         this.averageConnectionReceiveQueueSize = averageConnectionReceiveQueueSize;
         this.maxConnectionReceiveQueueSize = maxConnectionReceiveQueueSize;
         this.connectionCreationQueueSize = connectionCreationQueueSize;
         this.connectionCreationDroppedPacketsCount = connectionCreationDroppedPacketsCount;
+        this.connectionCount = connectionCount;
+        this.refusedConnectionsCount = refusedConnectionsCount;
     }
 
     @Override
@@ -76,5 +81,15 @@ public class ServerConnectorStatistics implements ServerConnectorStatisticsMBean
     @Override
     public int getConnectionCreationDroppedPacketsCount() {
         return connectionCreationDroppedPacketsCount.getAsInt();
+    }
+
+    @Override
+    public int getConnectionCount() {
+        return connectionCount.getAsInt();
+    }
+
+    @Override
+    public int getRefusedConnectionsCount() {
+        return refusedConnectionsCount.getAsInt();
     }
 }
