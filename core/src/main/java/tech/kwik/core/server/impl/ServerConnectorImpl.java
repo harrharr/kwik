@@ -33,7 +33,6 @@ import tech.kwik.core.server.ServerConnectionConfig;
 import tech.kwik.core.server.ServerConnectionFactory;
 import tech.kwik.core.server.ServerConnector;
 import tech.kwik.core.server.impl.jmx.ServerConnectorStatistics;
-import tech.kwik.core.util.Bytes;
 import tech.kwik.core.util.MemoryWatcher;
 
 import javax.management.JMException;
@@ -270,7 +269,7 @@ public class ServerConnectorImpl implements ServerConnector {
             // https://www.rfc-editor.org/rfc/rfc9000.html#section-17.3.1
             // "Fixed Bit: The next bit (0x40) of byte 0 is set to 1. Packets containing a zero value for this bit are
             //  not valid packets in this version and MUST be discarded. "
-            log.warn(String.format("Invalid Quic packet (flags: %02x) is discarded", (int) data.get()));
+            log.debug(String.format("Invalid Quic packet (flags: %02x) is discarded", (int) data.get()));
         }
     }
 
@@ -388,7 +387,7 @@ public class ServerConnectorImpl implements ServerConnector {
         data.rewind();
         Optional<ServerConnectionProxy> connection = connectionRegistry.isExistingConnection(clientAddress, dcid);
         connection.ifPresentOrElse(c -> c.parsePackets(0, Instant.now(), data, clientAddress),
-                () -> log.warn("Discarding short header packet addressing non existent connection " + Bytes.bytesToHex(dcid)));
+                () -> log.debug("Discarding short header packet addressing non existent connection", dcid));
     }
 
     private void closed(ServerConnectionImpl connection) {

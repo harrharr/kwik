@@ -36,7 +36,6 @@ import tech.kwik.core.log.NullLogger;
 import tech.kwik.core.packet.*;
 import tech.kwik.core.server.ServerConnectionConfig;
 import tech.kwik.core.server.ServerConnectionFactory;
-import tech.kwik.core.util.Bytes;
 
 import java.io.IOException;
 import java.net.DatagramPacket;
@@ -142,7 +141,7 @@ public class ConnectionCreator {
         }
         catch (RejectedExecutionException e) {
             droppedPacketsCounter.incrementAndGet();
-            log.warn("Discarding packet from " + clientAddress + " because connection creation is overloaded");
+            log.debug("Discarding packet from because connection creation is overloaded");
         }
     }
 
@@ -196,7 +195,7 @@ public class ConnectionCreator {
                     // https://www.rfc-editor.org/rfc/rfc9000.html#section-14.1
                     // "A server MUST discard an Initial packet that is carried in a UDP datagram with a payload that is
                     //  smaller than the smallest allowed maximum datagram size of 1200 bytes."
-                    log.warn("Discarding initial packet smaller than minimum size");
+                    log.debug("Discarding initial packet smaller than minimum size");
                     return;
                 }
 
@@ -207,12 +206,12 @@ public class ConnectionCreator {
                             createNewConnectionWith(initialPacket, clientAddress, tokenCheck.validatedOriginalDcid, data);
                         }
                         else {
-                            log.warn("Dropping invalid initial packet");
+                            log.debug("Dropping invalid initial packet");
                         }
                     });
                 }
                 else {
-                    log.warn("Server not accepting new connections");
+                    log.debug("Server not accepting new connections");
                     if (parseAndValidateInitialPacket(data, dcid) != null) {
                         respondToConnectionRefused(version, dcid, scid, clientAddress);
                     }
@@ -223,10 +222,10 @@ public class ConnectionCreator {
                 // before it (i.e. when the 0-RTT packet was received right after the initial packet).
                 connectionRegistry.isExistingConnection(clientAddress, dcid).ifPresentOrElse(
                         connection -> connection.parsePackets(0, Instant.now(), data, clientAddress),
-                        () -> log.warn("Discarding 0-RTT packet for non-existent connection " + Bytes.bytesToHex(dcid)));
+                        () -> log.debug("Discarding 0-RTT packet for non-existent connection", dcid));
             }
             else {
-                log.warn("Discarding packet for non-existent connection " + Bytes.bytesToHex(dcid));
+                log.debug("Discarding packet for non-existent connection", dcid);
             }
         }
         else {
@@ -314,7 +313,7 @@ public class ConnectionCreator {
 
         Optional<byte[]> token = extractToken(data, dcid.length, scid.length);
         if (token.isEmpty()) {
-            log.warn("Discarding initial packet with invalid token field");
+            log.debug("Discarding initial packet with invalid token field");
             return Optional.empty();
         }
         if (token.get().length == 0) {
@@ -325,7 +324,7 @@ public class ConnectionCreator {
         // As this server never sends NEW_TOKEN frames, any token must be a retry token.
         Optional<byte[]> originalDcid = retryTokenManager.validateToken(token.get(), clientAddress, dcid);
         if (originalDcid.isEmpty()) {
-            log.warn("Dropped initial packet with invalid token (no connection created)");
+            log.debug("Dropped initial packet with invalid token (no connection created)");
             // https://www.rfc-editor.org/rfc/rfc9000.html#section-8.1.2
             // "If a server receives a client Initial that contains an invalid Retry token but is otherwise valid,
             //  it knows the client will not accept another Retry token. (...) Instead, the server SHOULD immediately

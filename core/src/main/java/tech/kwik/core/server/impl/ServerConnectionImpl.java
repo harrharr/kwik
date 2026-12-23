@@ -306,7 +306,8 @@ public class ServerConnectionImpl extends QuicConnectionImpl implements ServerCo
     }
 
     private void handshakeTimedOut() {
-        log.warn("Handshake did not complete in time; dropping connection " + this);
+        log.debug("Handshake did not complete in time; dropping connection " + this);
+
         silentlyCloseConnection(ConnectionTerminatedEvent.CloseReason.HandshakeTimeout);
     }
 
