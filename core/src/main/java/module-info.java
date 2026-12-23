@@ -11,7 +11,6 @@ module tech.kwik.core {
     exports tech.kwik.core.generic;
     exports tech.kwik.core.server;
     exports tech.kwik.core.log;
-    exports tech.kwik.core.server.impl.jmx to java.management;
     exports tech.kwik.core.common to tech.kwik.qlog;
     exports tech.kwik.core.frame to tech.kwik.qlog;
     exports tech.kwik.core.packet to tech.kwik.qlog;

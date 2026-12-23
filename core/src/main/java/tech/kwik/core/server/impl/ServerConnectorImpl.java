@@ -33,12 +33,14 @@ import tech.kwik.core.server.ApplicationProtocolConnectionFactory;
 import tech.kwik.core.server.ServerConnectionConfig;
 import tech.kwik.core.server.ServerConnectionFactory;
 import tech.kwik.core.server.ServerConnector;
+import tech.kwik.core.server.ServerConnectorStatisticsMBean;
 import tech.kwik.core.server.impl.jmx.ServerConnectorStatistics;
 import tech.kwik.core.util.MemoryWatcher;
 
 import javax.management.JMException;
 import javax.management.MBeanServer;
 import javax.management.ObjectName;
+import javax.management.StandardMBean;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.management.ManagementFactory;
@@ -183,10 +185,13 @@ public class ServerConnectorImpl implements ServerConnector {
     private void registerStatisticsMBean() {
         try {
             ObjectName name = new ObjectName("tech.kwik:type=ServerConnector,port=" + serverSocket.getLocalPort());
-            ManagementFactory.getPlatformMBeanServer().registerMBean(new ServerConnectorStatistics(receiver, connectionDroppedPacketsCounter::get, this::getAverageConnectionQueueSize, this::getMaxConnectionQueueSize,
+            ServerConnectorStatistics statistics = new ServerConnectorStatistics(receiver, connectionDroppedPacketsCounter::get, this::getAverageConnectionQueueSize, this::getMaxConnectionQueueSize,
                     connectionCreator::getQueueSize, connectionCreator::getDroppedPacketsCount,
                     connectionCreator::getConnectionCount, connectionCreator::getRefusedConnectionsCount,
-                    droppedDatagramFramesCounter::get, this::getAverageDatagramHandlerQueueSize, this::getMaxDatagramHandlerQueueSize), name);
+                    droppedDatagramFramesCounter::get, this::getAverageDatagramHandlerQueueSize, this::getMaxDatagramHandlerQueueSize);
+            // The MBean interface must be in an (unconditionally) exported package, because JMX invokes its methods
+            // from an unnamed module; as it is not in the same package as the implementation, it must be given explicitly.
+            ManagementFactory.getPlatformMBeanServer().registerMBean(new StandardMBean(statistics, ServerConnectorStatisticsMBean.class), name);
             statisticsMBeanName = name;
         }
         catch (JMException e) {

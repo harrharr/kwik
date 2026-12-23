@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU Lesser General Public License
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
-package tech.kwik.core.server.impl.jmx;
+package tech.kwik.core.server;
 
 /**
  * JMX management interface exposing server connector statistics.

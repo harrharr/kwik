@@ -19,6 +19,7 @@
 package tech.kwik.core.server.impl.jmx;
 
 import tech.kwik.core.receive.Receiver;
+import tech.kwik.core.server.ServerConnectorStatisticsMBean;
 
 import java.util.function.DoubleSupplier;
 import java.util.function.IntSupplier;
