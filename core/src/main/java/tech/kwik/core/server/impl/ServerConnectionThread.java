@@ -27,6 +27,7 @@ import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.function.Consumer;
@@ -93,6 +94,14 @@ public class ServerConnectionThread implements ServerConnectionProxy {
      */
     public int getQueueSize() {
         return queue.size();
+    }
+
+    /**
+     * @return the number of received datagram frames waiting to be handled by the datagram handler of the connection,
+     * or empty when the connection has no datagram handler queue of its own
+     */
+    public OptionalInt getDatagramHandlerQueueSize() {
+        return serverConnection.getDatagramHandlerQueueSize();
     }
 
     @Override

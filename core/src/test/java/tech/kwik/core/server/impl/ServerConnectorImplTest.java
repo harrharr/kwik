@@ -43,6 +43,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -244,6 +245,14 @@ class ServerConnectorImplTest {
     }
 
     @Test
+    void datagramHandlerQueueCapacityMustBePositive() {
+        assertThatThrownBy(() -> ServerConnector.builder().withDatagramHandlerQueueCapacity(0))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> ServerConnector.builder().withDatagramHandlerQueueCapacity(-1))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void maxConnectionsMustBePositive() {
         assertThatThrownBy(() -> ServerConnector.builder().withMaxConnections(0))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -331,6 +340,49 @@ class ServerConnectorImplTest {
 
         // Then
         assertThat(server.getMaxConnectionQueueSize()).isEqualTo(3);
+    }
+    //endregion
+
+    //region average datagram handler queue size
+    @Test
+    void averageDatagramHandlerQueueSizeShouldOnlyCountConnectionsThatHaveADatagramHandlerQueue() throws Exception {
+        // Given
+        ServerConnectionRegistryImpl connectionRegistry = getConnectionRegistry();
+        ServerConnectionThread connection1 = mock(ServerConnectionThread.class);
+        when(connection1.getDatagramHandlerQueueSize()).thenReturn(OptionalInt.of(1));
+        connectionRegistry.registerConnection(connection1, new byte[] { 1, 1 });
+        ServerConnectionThread connection2 = mock(ServerConnectionThread.class);
+        when(connection2.getDatagramHandlerQueueSize()).thenReturn(OptionalInt.of(4));
+        connectionRegistry.registerConnection(connection2, new byte[] { 2, 1 });
+        ServerConnectionThread connectionWithoutDatagramHandlerQueue = mock(ServerConnectionThread.class);
+        when(connectionWithoutDatagramHandlerQueue.getDatagramHandlerQueueSize()).thenReturn(OptionalInt.empty());
+        connectionRegistry.registerConnection(connectionWithoutDatagramHandlerQueue, new byte[] { 3, 1 });
+
+        // When
+        double average = server.getAverageDatagramHandlerQueueSize();
+
+        // Then
+        assertThat(average).isEqualTo(2.5);
+    }
+
+    @Test
+    void computingAverageDatagramHandlerQueueSizeShouldDetermineMaxDatagramHandlerQueueSize() throws Exception {
+        // Given
+        ServerConnectionRegistryImpl connectionRegistry = getConnectionRegistry();
+        ServerConnectionThread connection1 = mock(ServerConnectionThread.class);
+        when(connection1.getDatagramHandlerQueueSize()).thenReturn(OptionalInt.of(1));
+        connectionRegistry.registerConnection(connection1, new byte[] { 1, 1 });
+        ServerConnectionThread connection2 = mock(ServerConnectionThread.class);
+        when(connection2.getDatagramHandlerQueueSize()).thenReturn(OptionalInt.of(4));
+        connectionRegistry.registerConnection(connection2, new byte[] { 2, 1 });
+        assertThat(server.getMaxDatagramHandlerQueueSize()).isEqualTo(0);
+
+        // When
+        server.getAverageDatagramHandlerQueueSize();
+
+        // Then
+        assertThat(server.getMaxDatagramHandlerQueueSize()).isEqualTo(4);
+        assertThat(server.getMaxConnectionQueueSize()).isEqualTo(0);
     }
     //endregion
 

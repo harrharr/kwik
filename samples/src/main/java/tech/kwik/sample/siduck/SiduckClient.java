@@ -32,6 +32,11 @@ public class SiduckClient {
 
     public static void main(String[] args) throws Exception {
 
+        if (args.length == 0) {
+            System.out.println("Usage: server-url");
+            System.exit(1);
+        }
+
         // If you want to see what happens under the hood, use a logger like this and add to builder with .logger(log)
         SysOutLogger log = new SysOutLogger();
         log.logInfo(true);

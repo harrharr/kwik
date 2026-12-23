@@ -22,6 +22,7 @@ import tech.kwik.agent15.TlsConstants;
 import tech.kwik.agent15.engine.KeyExchangeFactory;
 import tech.kwik.agent15.engine.TlsServerEngineFactory;
 import tech.kwik.core.QuicConnection;
+import tech.kwik.core.impl.QuicConnectionImpl;
 import tech.kwik.core.impl.Version;
 import tech.kwik.core.log.Logger;
 import tech.kwik.core.receive.AbstractReceiver;
@@ -52,6 +53,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -65,6 +67,8 @@ public class ServerConnectorImpl implements ServerConnector {
     private final Receiver receiver;
     private final AtomicInteger connectionDroppedPacketsCounter = new AtomicInteger();
     private final AtomicInteger maxConnectionQueueSize = new AtomicInteger();
+    private final AtomicInteger droppedDatagramFramesCounter = new AtomicInteger();
+    private final AtomicInteger maxDatagramHandlerQueueSize = new AtomicInteger();
     private final Logger log;
     private final DatagramSocket serverSocket;
     private TlsServerEngineFactory tlsEngineFactory;
@@ -108,14 +112,14 @@ public class ServerConnectorImpl implements ServerConnector {
     }
 
     private ServerConnectorImpl(DatagramSocket socket, InputStream certificateFile, InputStream certificateKeyFile, List<QuicConnection.QuicVersion> supportedVersions, ServerConnectionConfig configuration, Logger log) throws Exception {
-        this(socket, new TlsServerEngineFactory(certificateFile, certificateKeyFile), supportedVersions, configuration, List.of(), DEFAULT_HANDSHAKE_TIMEOUT, AbstractReceiver.DEFAULT_QUEUE_CAPACITY, ServerConnectionThread.DEFAULT_QUEUE_CAPACITY, ConnectionCreator.DEFAULT_QUEUE_CAPACITY, ConnectionCreator.DEFAULT_MAX_CONNECTIONS, log);
+        this(socket, new TlsServerEngineFactory(certificateFile, certificateKeyFile), supportedVersions, configuration, List.of(), DEFAULT_HANDSHAKE_TIMEOUT, AbstractReceiver.DEFAULT_QUEUE_CAPACITY, ServerConnectionThread.DEFAULT_QUEUE_CAPACITY, ConnectionCreator.DEFAULT_QUEUE_CAPACITY, ConnectionCreator.DEFAULT_MAX_CONNECTIONS, QuicConnectionImpl.DEFAULT_DATAGRAM_HANDLER_QUEUE_CAPACITY, log);
     }
 
     private ServerConnectorImpl(DatagramSocket socket, KeyStore keyStore, String alias, char[] keyPassword, String ecCurve, List<QuicConnection.QuicVersion> supportedVersions, ServerConnectionConfig configuration, Logger log) throws Exception {
-        this(socket, new TlsServerEngineFactory(keyStore, alias, keyPassword, ecCurve), supportedVersions, configuration, List.of(), DEFAULT_HANDSHAKE_TIMEOUT, AbstractReceiver.DEFAULT_QUEUE_CAPACITY, ServerConnectionThread.DEFAULT_QUEUE_CAPACITY, ConnectionCreator.DEFAULT_QUEUE_CAPACITY, ConnectionCreator.DEFAULT_MAX_CONNECTIONS, log);
+        this(socket, new TlsServerEngineFactory(keyStore, alias, keyPassword, ecCurve), supportedVersions, configuration, List.of(), DEFAULT_HANDSHAKE_TIMEOUT, AbstractReceiver.DEFAULT_QUEUE_CAPACITY, ServerConnectionThread.DEFAULT_QUEUE_CAPACITY, ConnectionCreator.DEFAULT_QUEUE_CAPACITY, ConnectionCreator.DEFAULT_MAX_CONNECTIONS, QuicConnectionImpl.DEFAULT_DATAGRAM_HANDLER_QUEUE_CAPACITY, log);
     }
 
-    private ServerConnectorImpl(DatagramSocket socket, TlsServerEngineFactory tlsEngineFactory, List<QuicConnection.QuicVersion> supportedVersions, ServerConnectionConfig configuration, List<TlsConstants.NamedGroup> supportedGroups, Duration handshakeTimeout, int receiveQueueCapacity, int connectionReceiveQueueCapacity, int connectionCreationQueueCapacity, int maxConnections, Logger log) {
+    private ServerConnectorImpl(DatagramSocket socket, TlsServerEngineFactory tlsEngineFactory, List<QuicConnection.QuicVersion> supportedVersions, ServerConnectionConfig configuration, List<TlsConstants.NamedGroup> supportedGroups, Duration handshakeTimeout, int receiveQueueCapacity, int connectionReceiveQueueCapacity, int connectionCreationQueueCapacity, int maxConnections, int datagramHandlerQueueCapacity, Logger log) {
         this.serverSocket = socket;
         this.tlsEngineFactory = tlsEngineFactory;
         this.log = Objects.requireNonNull(log);
@@ -124,7 +128,8 @@ public class ServerConnectorImpl implements ServerConnector {
         applicationProtocolRegistry = new ApplicationProtocolRegistry();
         connectionRegistry = new ServerConnectionRegistryImpl(log);
         serverConnectionFactory = new ServerConnectionFactory(serverSocket, tlsEngineFactory,
-                configuration, supportedGroups, handshakeTimeout, connectionReceiveQueueCapacity, connectionDroppedPacketsCounter::incrementAndGet, applicationProtocolRegistry, connectionRegistry, this::closed, log);
+                configuration, supportedGroups, handshakeTimeout, connectionReceiveQueueCapacity, connectionDroppedPacketsCounter::incrementAndGet,
+                datagramHandlerQueueCapacity, droppedDatagramFramesCounter::incrementAndGet, applicationProtocolRegistry, connectionRegistry, this::closed, log);
 
         receiver = new FixedAddressReceiver(serverSocket, log, exception -> close(), receiveQueueCapacity);
 
@@ -180,7 +185,8 @@ public class ServerConnectorImpl implements ServerConnector {
             ObjectName name = new ObjectName("tech.kwik:type=ServerConnector,port=" + serverSocket.getLocalPort());
             ManagementFactory.getPlatformMBeanServer().registerMBean(new ServerConnectorStatistics(receiver, connectionDroppedPacketsCounter::get, this::getAverageConnectionQueueSize, this::getMaxConnectionQueueSize,
                     connectionCreator::getQueueSize, connectionCreator::getDroppedPacketsCount,
-                    connectionCreator::getConnectionCount, connectionCreator::getRefusedConnectionsCount), name);
+                    connectionCreator::getConnectionCount, connectionCreator::getRefusedConnectionsCount,
+                    droppedDatagramFramesCounter::get, this::getAverageDatagramHandlerQueueSize, this::getMaxDatagramHandlerQueueSize), name);
             statisticsMBeanName = name;
         }
         catch (JMException e) {
@@ -195,14 +201,7 @@ public class ServerConnectorImpl implements ServerConnector {
      * @return  the average queue size, or 0 when there are no such connections
      */
     double getAverageConnectionQueueSize() {
-        IntSummaryStatistics statistics = connectionRegistry.getAllConnections()
-                .filter(connection -> connection instanceof ServerConnectionThread)
-                .mapToInt(connection -> ((ServerConnectionThread) connection).getQueueSize())
-                .summaryStatistics();
-        if (statistics.getCount() > 0) {
-            maxConnectionQueueSize.accumulateAndGet(statistics.getMax(), Math::max);
-        }
-        return statistics.getAverage();
+        return getAverageQueueSize(connection -> OptionalInt.of(connection.getQueueSize()), maxConnectionQueueSize);
     }
 
     /**
@@ -213,6 +212,39 @@ public class ServerConnectorImpl implements ServerConnector {
      */
     int getMaxConnectionQueueSize() {
         return maxConnectionQueueSize.get();
+    }
+
+    /**
+     * Returns the average number of received datagram frames waiting to be handled by the datagram handler, over all
+     * connections that have a datagram handler queue (i.e. that use the default datagram handler executor).
+     * As a side effect, the high water mark of the queue size is updated, see {@link #getMaxDatagramHandlerQueueSize()}.
+     * @return  the average queue size, or 0 when there are no such connections
+     */
+    double getAverageDatagramHandlerQueueSize() {
+        return getAverageQueueSize(ServerConnectionThread::getDatagramHandlerQueueSize, maxDatagramHandlerQueueSize);
+    }
+
+    /**
+     * Returns the high water mark of the number of received datagram frames waiting to be handled by the datagram
+     * handler of a single connection. Queue sizes are only sampled by {@link #getAverageDatagramHandlerQueueSize()},
+     * so this is the highest value observed in any of those calls.
+     * @return  the maximum queue size observed, or 0 when none has been observed yet
+     */
+    int getMaxDatagramHandlerQueueSize() {
+        return maxDatagramHandlerQueueSize.get();
+    }
+
+    private double getAverageQueueSize(Function<ServerConnectionThread, OptionalInt> queueSize, AtomicInteger maxQueueSize) {
+        IntSummaryStatistics statistics = connectionRegistry.getAllConnections()
+                .filter(connection -> connection instanceof ServerConnectionThread)
+                .map(connection -> queueSize.apply((ServerConnectionThread) connection))
+                .filter(OptionalInt::isPresent)
+                .mapToInt(OptionalInt::getAsInt)
+                .summaryStatistics();
+        if (statistics.getCount() > 0) {
+            maxQueueSize.accumulateAndGet(statistics.getMax(), Math::max);
+        }
+        return statistics.getAverage();
     }
 
     private void unregisterStatisticsMBean() {
@@ -446,6 +478,7 @@ public class ServerConnectorImpl implements ServerConnector {
         private int connectionReceiveQueueCapacity = ServerConnectionThread.DEFAULT_QUEUE_CAPACITY;
         private int connectionCreationQueueCapacity = ConnectionCreator.DEFAULT_QUEUE_CAPACITY;
         private int maxConnections = ConnectionCreator.DEFAULT_MAX_CONNECTIONS;
+        private int datagramHandlerQueueCapacity = QuicConnectionImpl.DEFAULT_DATAGRAM_HANDLER_QUEUE_CAPACITY;
 
         @Override
         public ServerConnector.Builder withPort(int port) {
@@ -570,6 +603,15 @@ public class ServerConnectorImpl implements ServerConnector {
         }
 
         @Override
+        public ServerConnector.Builder withDatagramHandlerQueueCapacity(int capacity) {
+            if (capacity <= 0) {
+                throw new IllegalArgumentException("Datagram handler queue capacity must be positive");
+            }
+            this.datagramHandlerQueueCapacity = capacity;
+            return this;
+        }
+
+        @Override
         public ServerConnector.Builder withLogger(Logger log) {
             this.log = log;
             return this;
@@ -597,7 +639,7 @@ public class ServerConnectorImpl implements ServerConnector {
                 else {
                     tlsEngineFactory = new TlsServerEngineFactory(certificateFile, certificateKeyFile);
                 }
-                return new ServerConnectorImpl(socket, tlsEngineFactory, supportedVersions, configuration, supportedGroups, handshakeTimeout, receiveQueueCapacity, connectionReceiveQueueCapacity, connectionCreationQueueCapacity, maxConnections, log);
+                return new ServerConnectorImpl(socket, tlsEngineFactory, supportedVersions, configuration, supportedGroups, handshakeTimeout, receiveQueueCapacity, connectionReceiveQueueCapacity, connectionCreationQueueCapacity, maxConnections, datagramHandlerQueueCapacity, log);
             }
             catch (IOException e) {
                 // Impossible, exception is never thrown by TlsServerEngineFactory constructor.

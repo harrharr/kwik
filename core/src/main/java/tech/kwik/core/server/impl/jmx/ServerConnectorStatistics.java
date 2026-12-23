@@ -33,11 +33,16 @@ public class ServerConnectorStatistics implements ServerConnectorStatisticsMBean
     private final IntSupplier connectionCreationDroppedPacketsCount;
     private final IntSupplier connectionCount;
     private final IntSupplier refusedConnectionsCount;
+    private final IntSupplier droppedDatagramFramesCount;
+    private final DoubleSupplier averageDatagramHandlerQueueSize;
+    private final IntSupplier maxDatagramHandlerQueueSize;
 
     public ServerConnectorStatistics(Receiver receiver, IntSupplier connectionDroppedPacketsCount,
                                      DoubleSupplier averageConnectionReceiveQueueSize, IntSupplier maxConnectionReceiveQueueSize,
                                      IntSupplier connectionCreationQueueSize, IntSupplier connectionCreationDroppedPacketsCount,
-                                     IntSupplier connectionCount, IntSupplier refusedConnectionsCount) {
+                                     IntSupplier connectionCount, IntSupplier refusedConnectionsCount,
+                                     IntSupplier droppedDatagramFramesCount, DoubleSupplier averageDatagramHandlerQueueSize,
+                                     IntSupplier maxDatagramHandlerQueueSize) {
         this.receiver = receiver;
         this.connectionDroppedPacketsCount = connectionDroppedPacketsCount;
         this.averageConnectionReceiveQueueSize = averageConnectionReceiveQueueSize;
@@ -46,6 +51,9 @@ public class ServerConnectorStatistics implements ServerConnectorStatisticsMBean
         this.connectionCreationDroppedPacketsCount = connectionCreationDroppedPacketsCount;
         this.connectionCount = connectionCount;
         this.refusedConnectionsCount = refusedConnectionsCount;
+        this.droppedDatagramFramesCount = droppedDatagramFramesCount;
+        this.averageDatagramHandlerQueueSize = averageDatagramHandlerQueueSize;
+        this.maxDatagramHandlerQueueSize = maxDatagramHandlerQueueSize;
     }
 
     @Override
@@ -91,5 +99,20 @@ public class ServerConnectorStatistics implements ServerConnectorStatisticsMBean
     @Override
     public int getRefusedConnectionsCount() {
         return refusedConnectionsCount.getAsInt();
+    }
+
+    @Override
+    public int getDroppedDatagramFramesCount() {
+        return droppedDatagramFramesCount.getAsInt();
+    }
+
+    @Override
+    public double getAverageDatagramHandlerQueueSize() {
+        return averageDatagramHandlerQueueSize.getAsDouble();
+    }
+
+    @Override
+    public int getMaxDatagramHandlerQueueSize() {
+        return maxDatagramHandlerQueueSize.getAsInt();
     }
 }

@@ -153,6 +153,20 @@ public interface ServerConnector extends AutoCloseable {
         Builder withConnectionCreationQueueCapacity(int capacity);
 
         /**
+         * Sets the capacity of the per-connection queue that holds received datagram frames (RFC 9221) until the
+         * datagram handler processes them. This applies only to connections whose datagram handler is set with
+         * {@link tech.kwik.core.DatagramExtension#setDatagramHandler(java.util.function.Consumer)}; when an executor is
+         * passed to {@link tech.kwik.core.DatagramExtension#setDatagramHandler(java.util.function.Consumer, java.util.concurrent.ExecutorService)},
+         * the queueing behaviour is determined by that executor. When the queue of a connection is full, newly received
+         * datagram frames for that connection are dropped. If this method is not called, the default capacity of 64
+         * datagram frames is used.
+         * @param capacity  the maximum number of datagram frames in the datagram handler queue of each connection, must be positive
+         * @return  the builder
+         * @throws IllegalArgumentException  if the capacity is not positive
+         */
+        Builder withDatagramHandlerQueueCapacity(int capacity);
+
+        /**
          * Sets the maximum number of connections this server connector maintains at the same time. When the maximum
          * is reached, a client trying to set up a new connection receives an Initial packet with a CONNECTION_REFUSED
          * error. Connections that are closing or draining still count until they are terminated. If this method is not

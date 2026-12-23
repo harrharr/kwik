@@ -74,4 +74,23 @@ public interface ServerConnectorStatisticsMBean {
      * is closing) are not counted
      */
     int getRefusedConnectionsCount();
+
+    /**
+     * @return the total number of received datagram frames (RFC 9221), over all connections, that were dropped because
+     * the datagram handler of the connection could not accept them (e.g. because its queue was full)
+     */
+    int getDroppedDatagramFramesCount();
+
+    /**
+     * @return the average number of received datagram frames waiting to be handled by the datagram handler of a
+     * connection, over all current connections that use the default datagram handler executor
+     */
+    double getAverageDatagramHandlerQueueSize();
+
+    /**
+     * @return the high water mark of the number of received datagram frames waiting to be handled by the datagram
+     * handler of a single connection; queue sizes are only sampled when {@link #getAverageDatagramHandlerQueueSize()}
+     * is read
+     */
+    int getMaxDatagramHandlerQueueSize();
 }

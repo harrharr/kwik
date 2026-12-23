@@ -129,14 +129,19 @@ public class ServerConnectionImpl extends QuicConnectionImpl implements ServerCo
      * @param closeCallback               callback for notifying interested parties this connection is closed
      * @param handshakeTimeout            maximum duration of the handshake, after which the connection is silently
      *                                    dropped
+     * @param datagramHandlerQueueCapacity maximum number of received datagram frames waiting to be handled by the
+     *                                    default datagram handler executor
+     * @param datagramFrameDroppedCallback called for each received datagram frame that is dropped because the datagram
+     *                                    handler executor did not accept it
      * @param log                         logger
      */
     public ServerConnectionImpl(Version originalVersion, DatagramSocket serverSocket, InetSocketAddress initialClientAddress,
                                 byte[] peerCid, byte[] originalDcid, byte[] retryScid, CryptoStream cryptoStream, TlsServerEngineFactory tlsServerEngineFactory,
                                 ServerConnectionConfig configuration, List<TlsConstants.NamedGroup> supportedGroups, ApplicationProtocolRegistry applicationProtocolRegistry,
                                 ServerConnectionRegistry connectionRegistry, Consumer<ServerConnectionImpl> closeCallback,
-                                Duration handshakeTimeout, Logger log) {
-        super(originalVersion, Role.Server, null, configuration, Bytes.bytesToHex(originalDcid), new LogProxy(log, originalDcid));
+                                Duration handshakeTimeout, int datagramHandlerQueueCapacity, Runnable datagramFrameDroppedCallback, Logger log) {
+        super(originalVersion, Role.Server, null, configuration, Bytes.bytesToHex(originalDcid),
+                datagramHandlerQueueCapacity, datagramFrameDroppedCallback, new LogProxy(log, originalDcid));
         this.originalVersion = originalVersion;
         this.initialClientAddress = initialClientAddress;
         usingIPv4 = InetTools.isIPv4(initialClientAddress.getAddress());

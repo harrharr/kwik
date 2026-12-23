@@ -21,6 +21,7 @@ package tech.kwik.core.server;
 import tech.kwik.agent15.TlsConstants;
 import tech.kwik.agent15.engine.TlsServerEngineFactory;
 import tech.kwik.core.crypto.CryptoStream;
+import tech.kwik.core.impl.QuicConnectionImpl;
 import tech.kwik.core.impl.Version;
 import tech.kwik.core.log.Logger;
 import tech.kwik.core.packet.InitialPacket;
@@ -57,6 +58,8 @@ public class ServerConnectionFactory {
     private final Duration handshakeTimeout;
     private final int connectionReceiveQueueCapacity;
     private final Runnable connectionDatagramDroppedCallback;
+    private final int datagramHandlerQueueCapacity;
+    private final Runnable datagramFrameDroppedCallback;
 
     public ServerConnectionFactory(DatagramSocket serverSocket, TlsServerEngineFactory tlsServerEngineFactory,
                                    ServerConnectionConfig configuration, ApplicationProtocolRegistry applicationProtocolRegistry,
@@ -86,7 +89,7 @@ public class ServerConnectionFactory {
                                    ServerConnectionRegistry connectionRegistry, Consumer<ServerConnectionImpl> closeCallback, Logger log)
     {
         this(serverSocket, tlsServerEngineFactory, configuration, supportedGroups, handshakeTimeout, ServerConnectionThread.DEFAULT_QUEUE_CAPACITY, () -> {},
-                applicationProtocolRegistry, connectionRegistry, closeCallback, log);
+                QuicConnectionImpl.DEFAULT_DATAGRAM_HANDLER_QUEUE_CAPACITY, () -> {}, applicationProtocolRegistry, connectionRegistry, closeCallback, log);
     }
 
     /**
@@ -94,10 +97,13 @@ public class ServerConnectionFactory {
      * @param handshakeTimeout                maximum duration of the handshake, after which the connection is silently dropped
      * @param connectionReceiveQueueCapacity  maximum number of received datagrams per connection waiting to be processed
      * @param connectionDatagramDroppedCallback  called for each datagram that is dropped because the receive queue of a connection is full
+     * @param datagramHandlerQueueCapacity    maximum number of received datagram frames per connection waiting to be handled by the datagram handler
+     * @param datagramFrameDroppedCallback    called for each datagram frame that is dropped because the datagram handler queue of a connection is full
      */
     public ServerConnectionFactory(DatagramSocket serverSocket, TlsServerEngineFactory tlsServerEngineFactory,
                                    ServerConnectionConfig configuration, List<TlsConstants.NamedGroup> supportedGroups,
                                    Duration handshakeTimeout, int connectionReceiveQueueCapacity, Runnable connectionDatagramDroppedCallback,
+                                   int datagramHandlerQueueCapacity, Runnable datagramFrameDroppedCallback,
                                    ApplicationProtocolRegistry applicationProtocolRegistry,
                                    ServerConnectionRegistry connectionRegistry, Consumer<ServerConnectionImpl> closeCallback, Logger log)
     {
@@ -110,6 +116,8 @@ public class ServerConnectionFactory {
         this.handshakeTimeout = Objects.requireNonNull(handshakeTimeout);
         this.connectionReceiveQueueCapacity = connectionReceiveQueueCapacity;
         this.connectionDatagramDroppedCallback = Objects.requireNonNull(connectionDatagramDroppedCallback);
+        this.datagramHandlerQueueCapacity = datagramHandlerQueueCapacity;
+        this.datagramFrameDroppedCallback = Objects.requireNonNull(datagramFrameDroppedCallback);
         this.applicationProtocolRegistry = applicationProtocolRegistry;
         this.connectionRegistry = connectionRegistry;
         this.closeCallback = closeCallback;
@@ -130,7 +138,8 @@ public class ServerConnectionFactory {
      */
     public ServerConnectionImpl createNewConnection(Version version, InetSocketAddress clientAddress, byte[] scid, byte[] originalDcid, byte[] retryScid, CryptoStream cryptoStream) {
         ServerConnectionImpl connection = new ServerConnectionImpl(version, serverSocket, clientAddress, scid, originalDcid, retryScid, cryptoStream,
-                tlsServerEngineFactory, configuration, supportedGroups, applicationProtocolRegistry, connectionRegistry, closeCallback, handshakeTimeout, log);
+                tlsServerEngineFactory, configuration, supportedGroups, applicationProtocolRegistry, connectionRegistry, closeCallback, handshakeTimeout,
+                datagramHandlerQueueCapacity, datagramFrameDroppedCallback, log);
 
         log.info("Creating new connection with version " + version + " for odcid " + Bytes.bytesToHex(originalDcid)
                 + " with " + clientAddress.getAddress().getHostAddress() + ": " + Bytes.bytesToHex(connection.getInitialConnectionId()));

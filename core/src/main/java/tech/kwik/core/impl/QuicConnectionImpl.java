@@ -49,6 +49,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.OptionalInt;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -115,6 +116,8 @@ public abstract class QuicConnectionImpl implements QuicConnection, PacketProces
     //  transport parameter to indicate that this endpoint will accept any DATAGRAM frame that fits inside a QUIC packet."
     protected static final int MAX_DATAGRAM_FRAME_SIZE_TRANSPORT_PARAMETER_VALUE = 65535;
 
+    public static final int DEFAULT_DATAGRAM_HANDLER_QUEUE_CAPACITY = 64;  // * 1500 => 96 KB of datagram data waiting to be handled
+
     protected final VersionHolder quicVersion;
     private final Role role;
     protected final Logger log;
@@ -154,9 +157,27 @@ public abstract class QuicConnectionImpl implements QuicConnection, PacketProces
     private volatile boolean peerSupportsReliableStreamReset;
     private volatile Consumer<byte[]> datagramHandler;
     private volatile ExecutorService datagramHandlerExecutor;
+    // Only set when the default datagram handler executor is used, as the queue of an application-provided executor is unknown
+    private volatile BlockingQueue<Runnable> datagramHandlerQueue;
+    private final int datagramHandlerQueueCapacity;
+    private final Runnable datagramFrameDroppedCallback;
 
 
     protected QuicConnectionImpl(Version originalVersion, Role role, Path secretsFile, ConnectionConfig settings, String id, Logger log) {
+        this(originalVersion, role, secretsFile, settings, id, DEFAULT_DATAGRAM_HANDLER_QUEUE_CAPACITY, () -> {}, log);
+    }
+
+    /**
+     * @param datagramHandlerQueueCapacity  the maximum number of received datagram frames waiting to be handled by the
+     *                                      default datagram handler executor; when the queue is full, newly received
+     *                                      datagram frames are dropped
+     * @param datagramFrameDroppedCallback  called for each received datagram frame that is dropped because the datagram
+     *                                      handler executor did not accept it
+     */
+    protected QuicConnectionImpl(Version originalVersion, Role role, Path secretsFile, ConnectionConfig settings, String id,
+                                 int datagramHandlerQueueCapacity, Runnable datagramFrameDroppedCallback, Logger log) {
+        this.datagramHandlerQueueCapacity = datagramHandlerQueueCapacity;
+        this.datagramFrameDroppedCallback = Objects.requireNonNull(datagramFrameDroppedCallback);
         this.quicVersion = new VersionHolder(originalVersion);
         this.role = role;
         this.log = log;
@@ -250,14 +271,45 @@ public abstract class QuicConnectionImpl implements QuicConnection, PacketProces
 
     @Override
     public void setDatagramHandler(Consumer<byte[]> handler) {
-        DaemonThreadFactory daemonThreadFactory = new DaemonThreadFactory("datagram-frame-handler");
-        setDatagramHandler(handler, Executors.newSingleThreadExecutor(daemonThreadFactory));
+        // Bounded queue, so a slow handler cannot make received datagram frames pile up; when the queue is full, the
+        // executor rejects new tasks and the datagram frame is dropped (just like it was lost in the network).
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>(datagramHandlerQueueCapacity), new DaemonThreadFactory("datagram-frame-handler"));
+        setDatagramHandler(handler, executor, executor.getQueue());
     }
 
     @Override
     public void setDatagramHandler(Consumer<byte[]> handler, ExecutorService callbackExecutor) {
+        setDatagramHandler(handler, callbackExecutor, null);
+    }
+
+    private void setDatagramHandler(Consumer<byte[]> handler, ExecutorService callbackExecutor, BlockingQueue<Runnable> queue) {
+        shutdownDefaultDatagramHandlerExecutor();
         datagramHandlerExecutor = Objects.requireNonNull(callbackExecutor);
         this.datagramHandler = Objects.requireNonNull(handler);
+        datagramHandlerQueue = queue;
+    }
+
+    /**
+     * Shuts down the datagram handler executor if it is the default one (created by this connection); otherwise its
+     * thread would never end, as the thread of a ThreadPoolExecutor keeps running until the executor is shut down.
+     * An application-provided executor is owned by the application, so it is left alone.
+     */
+    private void shutdownDefaultDatagramHandlerExecutor() {
+        ExecutorService executor = datagramHandlerExecutor;
+        if (executor != null && datagramHandlerQueue != null) {
+            // Datagram frames that are already queued are still handled.
+            executor.shutdown();
+        }
+    }
+
+    /**
+     * @return the number of received datagram frames waiting to be handled, or empty when no datagram handler is set
+     * or the datagram handler uses an application-provided executor
+     */
+    public OptionalInt getDatagramHandlerQueueSize() {
+        BlockingQueue<Runnable> queue = datagramHandlerQueue;
+        return queue != null? OptionalInt.of(queue.size()): OptionalInt.empty();
     }
 
     @Override
@@ -464,7 +516,13 @@ public abstract class QuicConnectionImpl implements QuicConnection, PacketProces
             return;
         }
         if (datagramHandler != null) {
-            datagramHandlerExecutor.submit(() -> datagramHandler.accept(datagramFrame.getData()));
+            try {
+                datagramHandlerExecutor.submit(() -> datagramHandler.accept(datagramFrame.getData()));
+            }
+            catch (RejectedExecutionException e) {
+                // Executor is overloaded (or shut down): drop the datagram frame, which is no different from loss in the network.
+                datagramFrameDroppedCallback.run();
+            }
         }
         else {
             log.warn("Received datagram frame, but no handler is set");
@@ -880,6 +938,7 @@ public abstract class QuicConnectionImpl implements QuicConnection, PacketProces
         getSender().shutdown(this::postTerminateHook);
         connectionState = Status.Closed;
         scheduler.shutdown();
+        shutdownDefaultDatagramHandlerExecutor();
     }
 
     protected void preTerminateHook() {}
