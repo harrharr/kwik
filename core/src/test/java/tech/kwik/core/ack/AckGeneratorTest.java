@@ -32,6 +32,7 @@ import tech.kwik.core.packet.VersionNegotiationPacket;
 import tech.kwik.core.recovery.RecoveryStatusProvider;
 import tech.kwik.core.recovery.RttProvider;
 import tech.kwik.core.send.Sender;
+import tech.kwik.core.test.FieldReader;
 import tech.kwik.core.test.TestClock;
 
 import java.time.Instant;
@@ -39,6 +40,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
@@ -49,13 +51,15 @@ class AckGeneratorTest {
     private AckGenerator ackGenerator;
     private Sender sender;
     private RttProvider rttProvider;
+    private RecoveryStatusProvider recoveryStatusProvider;
 
     @BeforeEach
     void initObjectUnderTest() {
         clock = new TestClock();
         sender = mock(Sender.class);
         rttProvider = mock(RttProvider.class);
-        ackGenerator = new AckGenerator(clock, PnSpace.App, sender, rttProvider, mock(RecoveryStatusProvider.class), 2);
+        recoveryStatusProvider = mock(RecoveryStatusProvider.class);
+        ackGenerator = new AckGenerator(clock, PnSpace.App, sender, rttProvider, recoveryStatusProvider, 2, 490);
     }
 
     @Test
@@ -467,8 +471,76 @@ class AckGeneratorTest {
     }
     //endregion
 
+    //region maintained state limits
+    @Test
+    void numberOfRangesToAcknowledgeShouldNotGrowIndefinitely() throws Exception {
+        // Given
+        // A peer that skips packet numbers creates a new range with each packet; as long as it does not acknowledge
+        // the acks it receives, no range is ever removed.
+        receivePacketsWithGaps(0, 1_000);
+        int rangesAfterFirstPackets = rangesToAcknowledge().size();
+
+        // When
+        receivePacketsWithGaps(1_000, 1_000);
+
+        // Then
+        assertThat(rangesToAcknowledge().size()).isEqualTo(rangesAfterFirstPackets);
+    }
+
+    @Test
+    void whenRangeListIsLargeAckShouldOnlyCoverMostRecentPartOfIt() throws Exception {
+        // Given
+        int packetCount = 1000;
+        // Keep more ranges than fit in an ack frame (which is approximately 490)
+        ackGenerator = new AckGenerator(clock, PnSpace.App, sender, rttProvider, recoveryStatusProvider, 100, packetCount);
+        receivePacketsWithGaps(0, packetCount);
+        assertThat(rangesToAcknowledge()).hasSize(packetCount);
+
+        // When
+        AckFrame ack = ackGenerator.generateAckForPacket(0).get();
+
+        // Then
+        assertThat(ack.getAcknowledgedRanges().size()).isLessThan(packetCount);
+        List<Long> ackedPacketNumbers = ack.getAckedPacketNumbers(0, Long.MAX_VALUE).collect(Collectors.toList());
+        assertThat(ackedPacketNumbers).contains(2L * (packetCount - 1));  // Most recent packet
+        assertThat(ackedPacketNumbers).doesNotContain(0L);                // Oldest packet
+    }
+
+    @Test
+    void rangesThatDoNotFitInAckShouldBeDiscarded() throws Exception {
+        // Given
+        int packetCount = 1000;
+        // Keep more ranges than fit in an ack frame (which is approximately 490)
+        ackGenerator = new AckGenerator(clock, PnSpace.App, sender, rttProvider, recoveryStatusProvider, 100, packetCount);
+        receivePacketsWithGaps(0, packetCount);
+        assertThat(rangesToAcknowledge()).hasSize(packetCount);
+
+        // When
+        AckFrame ack = ackGenerator.generateAckForPacket(0).get();
+
+        // Then
+        assertThat(ack.getAcknowledgedRanges().size()).isLessThan(packetCount);
+        assertThat(rangesToAcknowledge()).isEqualTo(ack.getAcknowledgedRanges());
+    }
+    //endregion
+
     //region helpers
     enum LargeAckState { RANGES, ACK_SENT_LOG }
+
+    /**
+     * Receives the given number of packets, skipping one packet number between each two packets, so that each packet
+     * forms a range of its own.
+     */
+    private void receivePacketsWithGaps(int firstPacketIndex, int count) {
+        for (int i = firstPacketIndex; i < firstPacketIndex + count; i++) {
+            ackGenerator.packetReceived(new MockPacket(2 * i, 83, EncryptionLevel.App));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Range> rangesToAcknowledge() throws Exception {
+        return (List<Range>) new FieldReader(ackGenerator, "rangesToAcknowledge").read();
+    }
 
     private void setupLargeAckState(LargeAckState type) {
         ackGenerator.packetReceived(new MockPacket(5, 83, EncryptionLevel.App));

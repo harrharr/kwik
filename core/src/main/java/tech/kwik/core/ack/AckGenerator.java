@@ -40,6 +40,8 @@ import java.util.*;
 public class AckGenerator {
 
     private static final long MIN_TIME_BETWEEN_CLEANUPS_MS = 10;
+    private static final int MAINTAINED_STATE_SIZE_THRESHOLD = 100;
+    private static final int MAX_RANGES_TO_KEEP = 490;
 
     private final Clock clock;
     private final Version quicVersion = Version.getDefault();
@@ -55,16 +57,18 @@ public class AckGenerator {
     private final RecoveryStatusProvider recoveryStatusProvider;
     private final int largeAckSentLogThreshold;
     private final int largeRangesToAcknowledgeThreshold;
+    private final int maxRangesToKeep;
 
     public AckGenerator(PnSpace pnSpace, Sender sender, RttProvider rttProvider, RecoveryStatusProvider recoveryStatusProvider) {
-        this(Clock.systemUTC(), pnSpace, sender, rttProvider, recoveryStatusProvider, 100);
+        this(Clock.systemUTC(), pnSpace, sender, rttProvider, recoveryStatusProvider, MAINTAINED_STATE_SIZE_THRESHOLD, MAX_RANGES_TO_KEEP);
     }
 
     public AckGenerator(Clock clock, PnSpace pnSpace, Sender sender, RttProvider rttProvider, RecoveryStatusProvider recoveryStatusProvider) {
-        this(clock, pnSpace, sender, rttProvider, recoveryStatusProvider, 100);
+        this(clock, pnSpace, sender, rttProvider, recoveryStatusProvider, MAINTAINED_STATE_SIZE_THRESHOLD, MAX_RANGES_TO_KEEP);
     }
 
-    AckGenerator(Clock clock, PnSpace pnSpace, Sender sender, RttProvider rttProvider, RecoveryStatusProvider recoveryStatusProvider, int largeMaintainedStateThreshold) {
+    AckGenerator(Clock clock, PnSpace pnSpace, Sender sender, RttProvider rttProvider, RecoveryStatusProvider recoveryStatusProvider, int largeMaintainedStateThreshold, int maxRangesToKeep) {
+        this.maxRangesToKeep = maxRangesToKeep;
         this.clock = clock;
         this.pnSpace = pnSpace;
         this.sender = sender;
@@ -86,6 +90,7 @@ public class AckGenerator {
     public synchronized void packetReceived(QuicPacket packet) {
         if (packet.canBeAcked()) {
             Range.extendRangeList(rangesToAcknowledge, packet.getPacketNumber());
+            limitRanges(maxRangesToKeep);
             if (packet.isAckEliciting()) {
                 newPacketsToAcknowledge = true;
                 if (newPacketsToAcknowlegdeSince == null) {
@@ -221,10 +226,35 @@ public class AckGenerator {
         }
         if (!rangesToAcknowledge.isEmpty()) {
             // Range list must not be modified during frame initialization (guaranteed by this method being sync'd)
-            return Optional.of(new AckFrame(quicVersion, this.rangesToAcknowledge, delay));
+            AckFrame ackFrame = new AckFrame(quicVersion, this.rangesToAcknowledge, delay);
+            // The ack frame contains as many (most recent) ranges as fit; the remaining (older) ranges is of no use.
+            limitRanges(ackFrame.getAcknowledgedRanges().size());
+            return Optional.of(ackFrame);
         }
         else {
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Limits the number of ranges to acknowledge by discarding the oldest ranges (the ones with the smallest packet
+     * numbers), as these are the least useful for the peer.
+     * @param maxRanges  the maximum number of ranges to keep
+     */
+    private void limitRanges(int maxRanges) {
+        // https://www.rfc-editor.org/rfc/rfc9000.html#section-13.2.3
+        // "A receiver limits the number of ACK Ranges (...) it remembers and sends in ACK frames, both to limit the
+        //  size of ACK frames and to avoid resource exhaustion."
+        // "A receiver can discard unacknowledged ACK Ranges to limit ACK frame size, at the cost of increased
+        //  retransmissions from the sender."
+        // Ranges that cannot be included in an ack frame are of no use (because the peer will declare older packets as
+        // lost anyway).
+        // Without a limit, a peer that skips packet numbers (and does not acknowledge the acks it receives) could
+        // make the range list grow without bound.
+
+        // The range list is sorted in descending order, so the oldest ranges are at the end.
+        if (rangesToAcknowledge.size() > maxRanges) {
+            rangesToAcknowledge.subList(maxRanges, rangesToAcknowledge.size()).clear();
         }
     }
 
