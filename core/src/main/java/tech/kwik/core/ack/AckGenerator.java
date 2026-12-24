@@ -51,7 +51,8 @@ public class AckGenerator {
     private List<Range> rangesToAcknowledge = new ArrayList<>();
     private boolean newPacketsToAcknowledge;
     private Instant newPacketsToAcknowlegdeSince;
-    private SortedMap<Long, AckFrame> ackSentWithPacket = new TreeMap<>();
+    // The ranges of the acks sent, by the packet number of the packet they were sent in.
+    private SortedMap<Long, List<Range>> ackSentWithPacket = new TreeMap<>();
     private int acksNotSend = 0;
     private volatile Instant lastAckRangesCleanup;
     private final RecoveryStatusProvider recoveryStatusProvider;
@@ -130,8 +131,8 @@ public class AckGenerator {
 
         if (largestWithAck.isPresent()) {
             // ... and for that max pn, all packets that where acked by it don't need to be acked again.
-            AckFrame latestAcknowledgedAck = ackSentWithPacket.get(largestWithAck.get());
-            removeAcknowlegdedRanges(rangesToAcknowledge, latestAcknowledgedAck);
+            List<Range> latestAcknowledgedAckRanges = ackSentWithPacket.get(largestWithAck.get());
+            removeAcknowlegdedRanges(rangesToAcknowledge, latestAcknowledgedAckRanges);
 
             // And for all earlier sent packets (smaller packet numbers), the sent ack's can be discarded because
             // their ranges are a subset of the ones from the latestAcknowledgedAck and thus are now implicitly acked.
@@ -165,15 +166,15 @@ public class AckGenerator {
      * more complex. For example, when the list contains 9..3 and the ack contains 7..5, the list will stay unchanged
      * and not be modified to the longer list 9..8, 4..3.
      * @param rangesToAcknowledge
-     * @param ack
+     * @param acknowledgedRanges
      */
-    void removeAcknowlegdedRanges(List<Range> rangesToAcknowledge, AckFrame ack) {
+    void removeAcknowlegdedRanges(List<Range> rangesToAcknowledge, List<Range> acknowledgedRanges) {
         if (rangesToAcknowledge.isEmpty()) {
             return;
         }
 
         ListIterator<Range> rangeListIterator = rangesToAcknowledge.listIterator();
-        ListIterator<Range> ackRangesIterator = ack.getAcknowledgedRanges().listIterator();
+        ListIterator<Range> ackRangesIterator = acknowledgedRanges.listIterator();
         Range currentListRange = rangeListIterator.next();
         while (ackRangesIterator.hasNext()) {
             Range currentAckRange = ackRangesIterator.next();
@@ -259,7 +260,7 @@ public class AckGenerator {
     }
 
     public synchronized void registerAckSendWithPacket(AckFrame ackFrame, long packetNumber) {
-        ackSentWithPacket.put(packetNumber, ackFrame);
+        ackSentWithPacket.put(packetNumber, ackFrame.getAcknowledgedRanges());
         newPacketsToAcknowledge = false;
         newPacketsToAcknowlegdeSince = null;
         acksNotSend = 0;

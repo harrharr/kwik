@@ -251,7 +251,7 @@ class AckGeneratorTest {
         AckFrame ackFrame = new AckFrame(range(7, 10));
 
         // When
-        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame);
+        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame.getAcknowledgedRanges());
 
         // Then
         assertThat(ackedRanges).containsExactly(range(15, 19), range(1, 4));
@@ -264,7 +264,7 @@ class AckGeneratorTest {
         AckFrame ackFrame = new AckFrame(List.of(range(25, 25), range(15, 19)));
 
         // When
-        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame);
+        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame.getAcknowledgedRanges());
 
         // Then
         assertThat(ackedRanges).containsExactly(range(27, 36), range(7, 10), range(1, 4));
@@ -278,7 +278,7 @@ class AckGeneratorTest {
         AckFrame ackFrame = new AckFrame(List.of(range(21, 23), range(15, 19)));
 
         // When
-        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame);
+        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame.getAcknowledgedRanges());
 
         // Then
         assertThat(ackedRanges).containsExactly(range(25, 29), range(7, 10), range(1, 4));
@@ -292,7 +292,7 @@ class AckGeneratorTest {
         AckFrame ackFrame = new AckFrame(range(7, 11));
 
         // When
-        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame);
+        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame.getAcknowledgedRanges());
 
         // Then
         assertThat(ackedRanges).containsExactly(range(15, 19), range(1, 4));
@@ -306,7 +306,7 @@ class AckGeneratorTest {
         AckFrame ackFrame = new AckFrame(range(7, 9));
 
         // When
-        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame);
+        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame.getAcknowledgedRanges());
 
         // Then
         assertThat(ackedRanges).containsExactly(range(15, 19), range(10), range(1, 4));
@@ -320,7 +320,7 @@ class AckGeneratorTest {
         AckFrame ackFrame = new AckFrame(range(6, 9));
 
         // When
-        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame);
+        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame.getAcknowledgedRanges());
 
         // Then
         assertThat(ackedRanges).containsExactly(range(15, 19), range(10), range(1, 4));
@@ -334,7 +334,7 @@ class AckGeneratorTest {
         AckFrame ackFrame = new AckFrame(range(5, 10));
 
         // When
-        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame);
+        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame.getAcknowledgedRanges());
 
         // Then
         assertThat(ackedRanges).containsExactly(range(15, 19), range(1, 4));
@@ -348,7 +348,7 @@ class AckGeneratorTest {
         AckFrame ackFrame = new AckFrame(range(2, 6));
 
         // When
-        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame);
+        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame.getAcknowledgedRanges());
 
         // Then
         assertThat(ackedRanges).containsExactly(range(15, 19), range(7, 10), range(1));
