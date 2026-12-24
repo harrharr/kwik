@@ -244,6 +244,7 @@ class AckGeneratorTest {
         verify(sender, timeout(1)).sendAck(PnSpace.App, 0);
     }
 
+    //region removeAcknowlegdedRanges
     @Test
     void removeOneExactlyMatchingAcknowlegdedRange() {
         // Given
@@ -271,7 +272,7 @@ class AckGeneratorTest {
     }
 
     @Test
-    void doNotRemoteNotMatchingAcknowlegdedRange() {
+    void doNotRemoveNotMatchingAcknowlegdedRange() {
         // Given
         ArrayList<Range> ackedRanges = new ArrayList<>(List.of(range(25, 29), range(15, 19), range(7, 10), range(1, 4)));
         // Overlapping
@@ -353,6 +354,34 @@ class AckGeneratorTest {
         // Then
         assertThat(ackedRanges).containsExactly(range(15, 19), range(7, 10), range(1));
     }
+
+    @Test
+    void removeOnePartlyMatchingAcknowlegdedRange6() {
+        // Given
+        ArrayList<Range> ackedRanges = new ArrayList<>(List.of(range(17, 20), range(11, 14)));
+        // Overlapping
+        AckFrame ackFrame = new AckFrame(List.of(range(13, 16), range(9, 11)));
+
+        // When
+        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame.getAcknowledgedRanges());
+
+        // Then
+        assertThat(ackedRanges).containsExactly(range(17, 20), range(12));
+    }
+
+    @Test
+    void removeMultipleRangesThatAreContainedInOneAcknowledgedRange() {
+        // Given
+        ArrayList<Range> ackedRanges = new ArrayList<>(List.of(range(15, 19), range(11, 12), range(7, 8), range(1, 4)));
+        AckFrame ackFrame = new AckFrame(range(1, 12));
+
+        // When
+        ackGenerator.removeAcknowlegdedRanges(ackedRanges, ackFrame.getAcknowledgedRanges());
+
+        // Then
+        assertThat(ackedRanges).containsExactly(range(15, 19));
+    }
+    //endregion
 
     //region wants ack from peer
     @Test

@@ -165,8 +165,8 @@ public class AckGenerator {
      * range bounds to match, because this would lead to more ranges in the list, thus making the ack frame larger and
      * more complex. For example, when the list contains 9..3 and the ack contains 7..5, the list will stay unchanged
      * and not be modified to the longer list 9..8, 4..3.
-     * @param rangesToAcknowledge
-     * @param acknowledgedRanges
+     * @param rangesToAcknowledge  the list of ranges to remove from; sorted in descending order (largest first)
+     * @param acknowledgedRanges   the list of ranges to remove; sorted in descending order (largest first)
      */
     void removeAcknowlegdedRanges(List<Range> rangesToAcknowledge, List<Range> acknowledgedRanges) {
         if (rangesToAcknowledge.isEmpty()) {
@@ -174,28 +174,41 @@ public class AckGenerator {
         }
 
         ListIterator<Range> rangeListIterator = rangesToAcknowledge.listIterator();
-        ListIterator<Range> ackRangesIterator = acknowledgedRanges.listIterator();
         Range currentListRange = rangeListIterator.next();
-        while (ackRangesIterator.hasNext()) {
-            Range currentAckRange = ackRangesIterator.next();
+
+        for (Range currentAckRange : acknowledgedRanges) {
             while (currentListRange.greaterThan(currentAckRange)) {
                 if (rangeListIterator.hasNext()) {
                     currentListRange = rangeListIterator.next();
-                } else {
+                }
+                else {
                     return;
                 }
             }
-            if (currentListRange.lessThan(currentAckRange)) {
-                // Ack range not present in list
-                continue;
-            } else {
-                // Ranges overlap.
+            // Process all list ranges that overlap the ack range (there can be more than one).
+            while (!currentListRange.lessThan(currentAckRange)) {
                 if (currentAckRange.contains(currentListRange)) {  // Contains includes equals.
                     rangeListIterator.remove();
-                } else if (currentListRange.properlyContains(currentAckRange)) {
+                }
+                else if (currentListRange.properlyContains(currentAckRange)) {
                     // Would lead to splitting current range => ignore
-                } else {
-                    rangeListIterator.set(currentListRange.subtract(currentAckRange));
+                    break;
+                }
+                else {
+                    // Overlap: replace current with diff
+                    Range remainder = currentListRange.subtract(currentAckRange);
+                    rangeListIterator.set(remainder);
+                    if (remainder.lessThan(currentAckRange)) {
+                        // Remainder is below the ack range, so it might overlap with the next ack range
+                        currentListRange = remainder;
+                        break;
+                    }
+                }
+                if (rangeListIterator.hasNext()) {
+                    currentListRange = rangeListIterator.next();
+                }
+                else {
+                    return;
                 }
             }
         }
