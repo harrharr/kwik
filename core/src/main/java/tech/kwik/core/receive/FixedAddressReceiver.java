@@ -30,7 +30,11 @@ public class FixedAddressReceiver extends AbstractReceiver {
     private final Thread receiverThread;
 
     public FixedAddressReceiver(DatagramSocket socket, Logger log, Consumer<Throwable> abortCallback) {
-        super(log, p -> true, abortCallback);
+        this(socket, log, abortCallback, DEFAULT_QUEUE_CAPACITY);
+    }
+
+    public FixedAddressReceiver(DatagramSocket socket, Logger log, Consumer<Throwable> abortCallback, int queueCapacity) {
+        super(log, p -> true, abortCallback, queueCapacity);
 
         receiverThread = new Thread(() -> runSocketReceiveLoop(socket), "receiver");
         receiverThread.setDaemon(true);

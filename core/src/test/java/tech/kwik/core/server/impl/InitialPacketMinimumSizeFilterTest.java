@@ -28,6 +28,7 @@ import tech.kwik.core.packet.PacketMetaData;
 import java.nio.ByteBuffer;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -81,6 +82,42 @@ class InitialPacketMinimumSizeFilterTest {
         filter.processDatagram(ByteBuffer.wrap(packetBytes), metaData);
 
         verify(sink).processDatagram(any(ByteBuffer.class), any(PacketMetaData.class));
+    }
+
+    @Test
+    void coalescedInitialPacketInDatagramOf1200BytesShouldBeAccepted() throws Exception {
+        // Given
+        byte[] initialPacketBytes = TestUtils.createValidInitialNoPadding(Version.getDefault());
+        ByteBuffer buffer = ByteBuffer.allocate(1200);
+        // Simulate the situation where the first packet in the datagram has already been processed
+        int firstPacketLength = 300;
+        buffer.position(firstPacketLength);
+        buffer.put(initialPacketBytes);
+        buffer.position(firstPacketLength);
+
+        // When
+        filter.processDatagram(buffer, metaData);
+
+        // Then
+        verify(sink).processDatagram(any(ByteBuffer.class), any(PacketMetaData.class));
+    }
+
+    @Test
+    void filterShouldNotChangeBufferPosition() throws Exception {
+        // Given
+        byte handshakePacketFlags = (byte) 0b1110_0000;
+        ByteBuffer buffer = ByteBuffer.allocate(1200);
+        int firstPacketLength = 300;
+        buffer.position(firstPacketLength);
+        buffer.put(handshakePacketFlags);
+        buffer.putInt(Version.QUIC_version_1.getId());
+        buffer.position(firstPacketLength);
+
+        // When
+        filter.processDatagram(buffer, metaData);
+
+        // Then
+        verify(sink).processDatagram(argThat(data -> data.position() == firstPacketLength), any(PacketMetaData.class));
     }
 
     @Test

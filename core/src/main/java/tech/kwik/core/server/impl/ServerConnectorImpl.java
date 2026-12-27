@@ -22,20 +22,10 @@ import tech.kwik.agent15.TlsConstants;
 import tech.kwik.agent15.engine.KeyExchangeFactory;
 import tech.kwik.agent15.engine.TlsServerEngineFactory;
 import tech.kwik.core.QuicConnection;
-import tech.kwik.core.QuicConstants;
-import tech.kwik.core.concurrent.DaemonThreadFactory;
-import tech.kwik.core.crypto.Aead;
-import tech.kwik.core.crypto.ConnectionSecrets;
-import tech.kwik.core.crypto.MissingKeysException;
-import tech.kwik.core.frame.ConnectionCloseFrame;
-import tech.kwik.core.frame.QuicFrame;
-import tech.kwik.core.impl.Role;
+import tech.kwik.core.impl.QuicConnectionImpl;
 import tech.kwik.core.impl.Version;
-import tech.kwik.core.impl.VersionHolder;
 import tech.kwik.core.log.Logger;
-import tech.kwik.core.packet.InitialPacket;
-import tech.kwik.core.packet.QuicPacket;
-import tech.kwik.core.packet.VersionNegotiationPacket;
+import tech.kwik.core.receive.AbstractReceiver;
 import tech.kwik.core.receive.FixedAddressReceiver;
 import tech.kwik.core.receive.RawPacket;
 import tech.kwik.core.receive.Receiver;
@@ -43,12 +33,17 @@ import tech.kwik.core.server.ApplicationProtocolConnectionFactory;
 import tech.kwik.core.server.ServerConnectionConfig;
 import tech.kwik.core.server.ServerConnectionFactory;
 import tech.kwik.core.server.ServerConnector;
-import tech.kwik.core.util.Bytes;
+import tech.kwik.core.server.ServerConnectorStatisticsMBean;
+import tech.kwik.core.server.impl.jmx.ServerConnectorStatistics;
 import tech.kwik.core.util.MemoryWatcher;
 
+import javax.management.JMException;
+import javax.management.MBeanServer;
+import javax.management.ObjectName;
+import javax.management.StandardMBean;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.DatagramPacket;
+import java.lang.management.ManagementFactory;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
@@ -59,10 +54,9 @@ import java.security.spec.InvalidKeySpecException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.stream.Collectors;
-
-import static tech.kwik.core.common.EncryptionLevel.Initial;
 
 /**
  * Listens for QUIC connections on a given port. Requires server certificate and corresponding private key.
@@ -73,22 +67,21 @@ public class ServerConnectorImpl implements ServerConnector {
     public static final Duration DEFAULT_HANDSHAKE_TIMEOUT = Duration.ofSeconds(30);
 
     private final Receiver receiver;
+    private final AtomicInteger connectionDroppedPacketsCounter = new AtomicInteger();
+    private final AtomicInteger maxConnectionQueueSize = new AtomicInteger();
+    private final AtomicInteger droppedDatagramFramesCounter = new AtomicInteger();
+    private final AtomicInteger maxDatagramHandlerQueueSize = new AtomicInteger();
     private final Logger log;
-    private final List<QuicConnection.QuicVersion> supportedVersions;
-    private final List<Integer> supportedVersionIds;
     private final DatagramSocket serverSocket;
     private TlsServerEngineFactory tlsEngineFactory;
     private final ServerConnectionFactory serverConnectionFactory;
     private ApplicationProtocolRegistry applicationProtocolRegistry;
-    private final ExecutorService sharedExecutor;
-    private final ScheduledThreadPoolExecutor sharedScheduledExecutor;
-    private final Context context;
+    private final ConnectionCreator connectionCreator;
     private final ServerConnectionRegistryImpl connectionRegistry;
     private final int connectionIdLength;
-    private final RetryTokenManager retryTokenManager;
-    private volatile boolean acceptingNewConnections;
     private final Thread serverReceiveLoop;
     private volatile boolean closing;
+    private volatile ObjectName statisticsMBeanName;
 
     /**
      * @deprecated use {@link ServerConnector.Builder} instead
@@ -121,40 +114,28 @@ public class ServerConnectorImpl implements ServerConnector {
     }
 
     private ServerConnectorImpl(DatagramSocket socket, InputStream certificateFile, InputStream certificateKeyFile, List<QuicConnection.QuicVersion> supportedVersions, ServerConnectionConfig configuration, Logger log) throws Exception {
-        this(socket, new TlsServerEngineFactory(certificateFile, certificateKeyFile), supportedVersions, configuration, List.of(), DEFAULT_HANDSHAKE_TIMEOUT, log);
+        this(socket, new TlsServerEngineFactory(certificateFile, certificateKeyFile), supportedVersions, configuration, List.of(), DEFAULT_HANDSHAKE_TIMEOUT, AbstractReceiver.DEFAULT_QUEUE_CAPACITY, ServerConnectionThread.DEFAULT_QUEUE_CAPACITY, ConnectionCreator.DEFAULT_QUEUE_CAPACITY, ConnectionCreator.DEFAULT_MAX_CONNECTIONS, QuicConnectionImpl.DEFAULT_DATAGRAM_HANDLER_QUEUE_CAPACITY, log);
     }
 
     private ServerConnectorImpl(DatagramSocket socket, KeyStore keyStore, String alias, char[] keyPassword, String ecCurve, List<QuicConnection.QuicVersion> supportedVersions, ServerConnectionConfig configuration, Logger log) throws Exception {
-        this(socket, new TlsServerEngineFactory(keyStore, alias, keyPassword, ecCurve), supportedVersions, configuration, List.of(), DEFAULT_HANDSHAKE_TIMEOUT, log);
+        this(socket, new TlsServerEngineFactory(keyStore, alias, keyPassword, ecCurve), supportedVersions, configuration, List.of(), DEFAULT_HANDSHAKE_TIMEOUT, AbstractReceiver.DEFAULT_QUEUE_CAPACITY, ServerConnectionThread.DEFAULT_QUEUE_CAPACITY, ConnectionCreator.DEFAULT_QUEUE_CAPACITY, ConnectionCreator.DEFAULT_MAX_CONNECTIONS, QuicConnectionImpl.DEFAULT_DATAGRAM_HANDLER_QUEUE_CAPACITY, log);
     }
 
-    private ServerConnectorImpl(DatagramSocket socket, TlsServerEngineFactory tlsEngineFactory, List<QuicConnection.QuicVersion> supportedVersions, ServerConnectionConfig configuration, List<TlsConstants.NamedGroup> supportedGroups, Duration handshakeTimeout, Logger log) {
+    private ServerConnectorImpl(DatagramSocket socket, TlsServerEngineFactory tlsEngineFactory, List<QuicConnection.QuicVersion> supportedVersions, ServerConnectionConfig configuration, List<TlsConstants.NamedGroup> supportedGroups, Duration handshakeTimeout, int receiveQueueCapacity, int connectionReceiveQueueCapacity, int connectionCreationQueueCapacity, int maxConnections, int datagramHandlerQueueCapacity, Logger log) {
         this.serverSocket = socket;
         this.tlsEngineFactory = tlsEngineFactory;
-        this.supportedVersions = supportedVersions;
         this.log = Objects.requireNonNull(log);
         connectionIdLength = configuration.connectionIdLength();
-        retryTokenManager = configuration.retryRequired() == ServerConnectionConfig.RetryRequired.Always?
-                new RetryTokenManager(connectionIdLength): null;
 
         applicationProtocolRegistry = new ApplicationProtocolRegistry();
         connectionRegistry = new ServerConnectionRegistryImpl(log);
         serverConnectionFactory = new ServerConnectionFactory(serverSocket, tlsEngineFactory,
-                configuration, supportedGroups, handshakeTimeout, applicationProtocolRegistry, connectionRegistry, this::closed, log);
+                configuration, supportedGroups, handshakeTimeout, connectionReceiveQueueCapacity, connectionDroppedPacketsCounter::incrementAndGet,
+                datagramHandlerQueueCapacity, droppedDatagramFramesCounter::incrementAndGet, applicationProtocolRegistry, connectionRegistry, this::closed, log);
 
-        supportedVersionIds = supportedVersions.stream()
-                .map(Version::of)
-                .map(Version::getId)
-                .collect(Collectors.toList());
-        receiver = new FixedAddressReceiver(serverSocket, log, exception -> close());
+        receiver = new FixedAddressReceiver(serverSocket, log, exception -> close(), receiveQueueCapacity);
 
-        int maxSharedExecutorThreads = 10;
-        sharedExecutor = new ThreadPoolExecutor(1, maxSharedExecutorThreads, 60L, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<Runnable>(), new DaemonThreadFactory("server connector shared executor"),
-                new ThreadPoolExecutor.DiscardPolicy());
-        sharedScheduledExecutor = new ScheduledThreadPoolExecutor(1);
-        sharedScheduledExecutor.setRejectedExecutionHandler(new ThreadPoolExecutor.DiscardPolicy());
-        context = new ServerConnectorContext();
+        connectionCreator = new ConnectionCreator(connectionRegistry, configuration, serverConnectionFactory, supportedVersions, serverSocket, connectionCreationQueueCapacity, maxConnections, log);
 
         serverReceiveLoop = new Thread(this::receiveLoop, "server receive loop");
 
@@ -192,16 +173,103 @@ public class ServerConnectorImpl implements ServerConnector {
 
     @Override
     public void start() {
-        acceptingNewConnections = true;
+        connectionCreator.startAcceptingNewConnections();
         receiver.start();
 
         serverReceiveLoop.start();
+        registerStatisticsMBean();
         log.info("Kwik server connector started on port " + serverSocket.getLocalPort() + "; supported application protocols: "
                 + applicationProtocolRegistry.getRegisteredApplicationProtocols());
     }
 
+    private void registerStatisticsMBean() {
+        try {
+            ObjectName name = new ObjectName("tech.kwik:type=ServerConnector,port=" + serverSocket.getLocalPort());
+            ServerConnectorStatistics statistics = new ServerConnectorStatistics(receiver, connectionDroppedPacketsCounter::get, this::getAverageConnectionQueueSize, this::getMaxConnectionQueueSize,
+                    connectionCreator::getQueueSize, connectionCreator::getDroppedPacketsCount,
+                    connectionCreator::getConnectionCount, connectionCreator::getRefusedConnectionsCount,
+                    droppedDatagramFramesCounter::get, this::getAverageDatagramHandlerQueueSize, this::getMaxDatagramHandlerQueueSize);
+            // The MBean interface must be in an (unconditionally) exported package, because JMX invokes its methods
+            // from an unnamed module; as it is not in the same package as the implementation, it must be given explicitly.
+            ManagementFactory.getPlatformMBeanServer().registerMBean(new StandardMBean(statistics, ServerConnectorStatisticsMBean.class), name);
+            statisticsMBeanName = name;
+        }
+        catch (JMException e) {
+            log.warn("Failed to register server connector statistics MBean: " + e);
+        }
+    }
+
+    /**
+     * Returns the average number of received datagrams waiting to be processed, over all connections that have a
+     * receive queue (i.e. that have a connection thread). Connections that are still a candidate are not included.
+     * As a side effect, the high water mark of the queue size is updated, see {@link #getMaxConnectionQueueSize()}.
+     * @return  the average queue size, or 0 when there are no such connections
+     */
+    double getAverageConnectionQueueSize() {
+        return getAverageQueueSize(connection -> OptionalInt.of(connection.getQueueSize()), maxConnectionQueueSize);
+    }
+
+    /**
+     * Returns the high water mark of the number of received datagrams waiting to be processed by a single connection.
+     * Queue sizes are only sampled by {@link #getAverageConnectionQueueSize()}, so this is the highest value observed
+     * in any of those calls.
+     * @return  the maximum queue size observed, or 0 when none has been observed yet
+     */
+    int getMaxConnectionQueueSize() {
+        return maxConnectionQueueSize.get();
+    }
+
+    /**
+     * Returns the average number of received datagram frames waiting to be handled by the datagram handler, over all
+     * connections that have a datagram handler queue (i.e. that use the default datagram handler executor).
+     * As a side effect, the high water mark of the queue size is updated, see {@link #getMaxDatagramHandlerQueueSize()}.
+     * @return  the average queue size, or 0 when there are no such connections
+     */
+    double getAverageDatagramHandlerQueueSize() {
+        return getAverageQueueSize(ServerConnectionThread::getDatagramHandlerQueueSize, maxDatagramHandlerQueueSize);
+    }
+
+    /**
+     * Returns the high water mark of the number of received datagram frames waiting to be handled by the datagram
+     * handler of a single connection. Queue sizes are only sampled by {@link #getAverageDatagramHandlerQueueSize()},
+     * so this is the highest value observed in any of those calls.
+     * @return  the maximum queue size observed, or 0 when none has been observed yet
+     */
+    int getMaxDatagramHandlerQueueSize() {
+        return maxDatagramHandlerQueueSize.get();
+    }
+
+    private double getAverageQueueSize(Function<ServerConnectionThread, OptionalInt> queueSize, AtomicInteger maxQueueSize) {
+        IntSummaryStatistics statistics = connectionRegistry.getAllConnections()
+                .filter(connection -> connection instanceof ServerConnectionThread)
+                .map(connection -> queueSize.apply((ServerConnectionThread) connection))
+                .filter(OptionalInt::isPresent)
+                .mapToInt(OptionalInt::getAsInt)
+                .summaryStatistics();
+        if (statistics.getCount() > 0) {
+            maxQueueSize.accumulateAndGet(statistics.getMax(), Math::max);
+        }
+        return statistics.getAverage();
+    }
+
+    private void unregisterStatisticsMBean() {
+        ObjectName name = statisticsMBeanName;
+        if (name != null) {
+            statisticsMBeanName = null;
+            try {
+                MBeanServer mBeanServer = ManagementFactory.getPlatformMBeanServer();
+                if (mBeanServer.isRegistered(name)) {
+                    mBeanServer.unregisterMBean(name);
+                }
+            }
+            catch (JMException e) {
+                log.warn("Failed to unregister server connector statistics MBean: " + e);
+            }
+        }
+    }
+
     public void stopAcceptingNewConnections() {
-        acceptingNewConnections = false;
+        connectionCreator.stopAcceptingNewConnections();
     }
 
     protected void receiveLoop() {
@@ -239,7 +307,7 @@ public class ServerConnectorImpl implements ServerConnector {
             // https://www.rfc-editor.org/rfc/rfc9000.html#section-17.3.1
             // "Fixed Bit: The next bit (0x40) of byte 0 is set to 1. Packets containing a zero value for this bit are
             //  not valid packets in this version and MUST be discarded. "
-            log.warn(String.format("Invalid Quic packet (flags: %02x) is discarded", (int) data.get()));
+            log.debug(String.format("Invalid Quic packet (flags: %02x) is discarded", (int) data.get()));
         }
     }
 
@@ -339,63 +407,14 @@ public class ServerConnectorImpl implements ServerConnector {
 
         byte[] dcid = new byte[dcidLength];
         data.get(dcid);
-        int scidLength = data.get() & 0xff;
-        byte[] scid = new byte[scidLength];
-        data.get(scid);
         data.reset();
 
-        if (supportedVersionIds.contains(version)) {
-            if (InitialPacket.isInitial(flags, version)) {
-                processInitial(clientAddress, data, version, dcid, scid);
-            }
-            else {
-                connectionRegistry.isExistingConnection(clientAddress, dcid).ifPresentOrElse(
-                        c -> c.parsePackets(0, Instant.now(), data, clientAddress),
-                        () -> log.warn("Discarding packet for non-existent connection " + Bytes.bytesToHex(dcid)));
-            }
+        Optional<ServerConnectionProxy> existingConnection = connectionRegistry.isExistingConnection(clientAddress, dcid);
+        if (existingConnection.isPresent()) {
+            existingConnection.get().parsePackets(0, Instant.now(), data, clientAddress);
         }
         else {
-            // https://www.rfc-editor.org/rfc/rfc9000.html#section-5.2.2
-            // "If a server receives a packet that indicates an unsupported version and if the packet is large enough to
-            //  initiate a new connection for any supported version, the server SHOULD send a Version Negotiation packet"
-            // https://www.rfc-editor.org/rfc/rfc9000.html#section-14.1
-            // "A server MUST discard an Initial packet that is carried in a UDP datagram with a payload that is smaller
-            //  than the smallest allowed maximum datagram size of 1200 bytes. "
-            if (data.limit() >= 1200) {
-                log.received(Instant.now(), 0, null, dcid, scid);
-                sendVersionNegotiationPacket(clientAddress, data, dcidLength);
-            }
-        }
-    }
-
-    private void processInitial(InetSocketAddress clientAddress, ByteBuffer data, int version, byte[] dcid, byte[] scid) {
-        if (acceptingNewConnections) {
-            ServerConnectionProxy connection;
-            // Check-and-create often requires a lock to avoid race conditions, but in this case this is not necessary
-            // because this method is only called from one thread (see receiveLoop)
-            connection = connectionRegistry.isExistingConnection(clientAddress, dcid)
-                    .orElseGet(() -> createNewConnection(version, clientAddress, scid, dcid));
-            connection.parsePackets(0, Instant.now(), data, clientAddress);
-        }
-        else {
-            log.warn("Server not accepting new connections");
-            sendConnectionRefused(version, dcid, scid, clientAddress);
-        }
-    }
-
-    private void sendConnectionRefused(int rawVersion, byte[] dcid, byte[] scid, InetSocketAddress clientAddress) {
-        Version version = Version.parse(rawVersion);
-        QuicFrame connectionClosed = new ConnectionCloseFrame(version, QuicConstants.TransportErrorCode.CONNECTION_REFUSED.value);
-        InitialPacket connectionRefusedResponse = new InitialPacket(version, dcid, scid, null, connectionClosed);
-        connectionRefusedResponse.setPacketNumber(0);
-
-        ConnectionSecrets connectionSecrets = new ConnectionSecrets(VersionHolder.with(version), Role.Server, null, log);
-        connectionSecrets.computeInitialKeys(dcid);
-        try {
-            sendPacket(clientAddress, connectionRefusedResponse, connectionSecrets.getOwnAead(Initial));
-        }
-        catch (MissingKeysException e) {
-            // Impossible, as we just computed the keys
+            connectionCreator.processLongHeaderPacket(clientAddress, data);
         }
     }
 
@@ -406,63 +425,12 @@ public class ServerConnectorImpl implements ServerConnector {
         data.rewind();
         Optional<ServerConnectionProxy> connection = connectionRegistry.isExistingConnection(clientAddress, dcid);
         connection.ifPresentOrElse(c -> c.parsePackets(0, Instant.now(), data, clientAddress),
-                () -> log.warn("Discarding short header packet addressing non existent connection " + Bytes.bytesToHex(dcid)));
-    }
-
-    private ServerConnectionProxy createNewConnection(int versionValue, InetSocketAddress clientAddress, byte[] scid, byte[] originalDcid) {
-        Version version = Version.parse(versionValue);
-        ServerConnectionProxy connectionCandidate = new ServerConnectionCandidate(context, version, clientAddress, scid, originalDcid,
-                serverConnectionFactory, connectionRegistry, retryTokenManager, this::sendPacket, log);
-        // Register new connection now with the original connection id, as retransmitted initial packets with the
-        // same original dcid might be received (for example when the server response does not reach the client).
-        // Such packets must _not_ lead to new connection candidate. Moreover, if it is an initial packet, it must be
-        // passed to the connection, because (if valid) it will change the anti-amplification limit.
-        connectionRegistry.registerConnection(new InitialPacketFilterProxy(connectionCandidate, version, log), originalDcid);
-
-        return connectionCandidate;
-    }
-
-    private void sendVersionNegotiationPacket(InetSocketAddress clientAddress, ByteBuffer data, int dcidLength) {
-        data.rewind();
-        if (data.remaining() >= 1 + 4 + 1 + dcidLength + 1) {
-            byte[] dcid = new byte[dcidLength];
-            data.position(1 + 4 + 1);
-            data.get(dcid);
-            int scidLength = data.get() & 0xff;
-            byte[] scid = new byte[scidLength];
-            if (scidLength > 0) {
-                data.get(scid);
-            }
-            // https://tools.ietf.org/html/draft-ietf-quic-transport-32#section-17.2.1
-            // "The server MUST include the value from the Source Connection ID field of the packet it receives in the
-            //  Destination Connection ID field. The value for Source Connection ID MUST be copied from the Destination
-            //  Connection ID of the received packet, ..."
-            List<Version> versions = supportedVersions.stream().map(Version::of).collect(Collectors.toList());
-            VersionNegotiationPacket versionNegotiationPacket = new VersionNegotiationPacket(versions, dcid, scid);
-            sendPacket(clientAddress, versionNegotiationPacket, null);
-        }
-    }
-
-    /**
-     * Send packet to client when the intent is not to establish a new connection.
-     * @param clientAddress
-     * @param packet
-     * @param aead
-     */
-    private void sendPacket(InetSocketAddress clientAddress, QuicPacket packet, Aead aead) {
-        byte[] packetBytes = packet.generatePacketBytes(aead);
-        DatagramPacket datagram = new DatagramPacket(packetBytes, packetBytes.length, clientAddress.getAddress(), clientAddress.getPort());
-        try {
-            serverSocket.send(datagram);
-            log.sent(Instant.now(), packet);
-        }
-        catch (IOException e) {
-            log.error("Sending " + packet + " failed", e);
-        }
+                () -> log.debug("Discarding short header packet addressing non existent connection", dcid));
     }
 
     private void closed(ServerConnectionImpl connection) {
         ServerConnectionProxy removedConnection = connectionRegistry.removeConnection(connection);
+        connectionCreator.connectionClosed();
         removedConnection.dispose();
     }
 
@@ -484,29 +452,16 @@ public class ServerConnectorImpl implements ServerConnector {
 
         serverReceiveLoop.interrupt();
         receiver.shutdown();
+        connectionCreator.shutdown();
         serverSocket.close();
         tlsEngineFactory.dispose();
-        sharedExecutor.shutdown();
-        sharedScheduledExecutor.shutdown();
+        unregisterStatisticsMBean();
     }
 
 
     @Override
     public String toString() {
         return "ServerConnector[" + serverSocket.getLocalPort() + ":" + applicationProtocolRegistry.getRegisteredApplicationProtocols() + "]";
-    }
-
-    private class ServerConnectorContext implements Context {
-
-        @Override
-        public ExecutorService getSharedServerExecutor() {
-            return sharedExecutor;
-        }
-
-        @Override
-        public ScheduledExecutorService getSharedScheduledExecutor() {
-            return sharedScheduledExecutor;
-        }
     }
 
     public static class BuilderImpl implements Builder {
@@ -524,6 +479,11 @@ public class ServerConnectorImpl implements ServerConnector {
         private String ecCurve;
         private List<TlsConstants.NamedGroup> supportedGroups = List.of();
         private Duration handshakeTimeout = DEFAULT_HANDSHAKE_TIMEOUT;
+        private int receiveQueueCapacity = AbstractReceiver.DEFAULT_QUEUE_CAPACITY;
+        private int connectionReceiveQueueCapacity = ServerConnectionThread.DEFAULT_QUEUE_CAPACITY;
+        private int connectionCreationQueueCapacity = ConnectionCreator.DEFAULT_QUEUE_CAPACITY;
+        private int maxConnections = ConnectionCreator.DEFAULT_MAX_CONNECTIONS;
+        private int datagramHandlerQueueCapacity = QuicConnectionImpl.DEFAULT_DATAGRAM_HANDLER_QUEUE_CAPACITY;
 
         @Override
         public ServerConnector.Builder withPort(int port) {
@@ -612,6 +572,51 @@ public class ServerConnectorImpl implements ServerConnector {
         }
 
         @Override
+        public ServerConnector.Builder withReceiveQueueCapacity(int capacity) {
+            if (capacity <= 0) {
+                throw new IllegalArgumentException("Receive queue capacity must be positive");
+            }
+            this.receiveQueueCapacity = capacity;
+            return this;
+        }
+
+        @Override
+        public ServerConnector.Builder withConnectionReceiveQueueCapacity(int capacity) {
+            if (capacity <= 0) {
+                throw new IllegalArgumentException("Connection receive queue capacity must be positive");
+            }
+            this.connectionReceiveQueueCapacity = capacity;
+            return this;
+        }
+
+        @Override
+        public ServerConnector.Builder withConnectionCreationQueueCapacity(int capacity) {
+            if (capacity <= 0) {
+                throw new IllegalArgumentException("Connection creation queue capacity must be positive");
+            }
+            this.connectionCreationQueueCapacity = capacity;
+            return this;
+        }
+
+        @Override
+        public ServerConnector.Builder withMaxConnections(int maxConnections) {
+            if (maxConnections <= 0) {
+                throw new IllegalArgumentException("Maximum number of connections must be positive");
+            }
+            this.maxConnections = maxConnections;
+            return this;
+        }
+
+        @Override
+        public ServerConnector.Builder withDatagramHandlerQueueCapacity(int capacity) {
+            if (capacity <= 0) {
+                throw new IllegalArgumentException("Datagram handler queue capacity must be positive");
+            }
+            this.datagramHandlerQueueCapacity = capacity;
+            return this;
+        }
+
+        @Override
         public ServerConnector.Builder withLogger(Logger log) {
             this.log = log;
             return this;
@@ -639,7 +644,7 @@ public class ServerConnectorImpl implements ServerConnector {
                 else {
                     tlsEngineFactory = new TlsServerEngineFactory(certificateFile, certificateKeyFile);
                 }
-                return new ServerConnectorImpl(socket, tlsEngineFactory, supportedVersions, configuration, supportedGroups, handshakeTimeout, log);
+                return new ServerConnectorImpl(socket, tlsEngineFactory, supportedVersions, configuration, supportedGroups, handshakeTimeout, receiveQueueCapacity, connectionReceiveQueueCapacity, connectionCreationQueueCapacity, maxConnections, datagramHandlerQueueCapacity, log);
             }
             catch (IOException e) {
                 // Impossible, exception is never thrown by TlsServerEngineFactory constructor.

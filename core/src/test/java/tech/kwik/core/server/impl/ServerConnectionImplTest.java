@@ -942,7 +942,8 @@ class ServerConnectionImplTest {
         ServerConnectionImpl connection = new ServerConnectionImpl(Version.getDefault(), mock(DatagramSocket.class),
                 new InetSocketAddress(InetAddress.getLoopbackAddress(), 6000), clientCid, odcid, retryScid, cryptoStream,
                 tlsServerEngineFactory, getDefaultConfiguration(), List.of(),
-                applicationProtocolRegistry, Mockito.mock(ServerConnectionRegistry.class), closeCallback, handshakeTimeout, mock(Logger.class));
+                applicationProtocolRegistry, Mockito.mock(ServerConnectionRegistry.class), closeCallback, handshakeTimeout,
+                QuicConnectionImpl.DEFAULT_DATAGRAM_HANDLER_QUEUE_CAPACITY, () -> {}, mock(Logger.class));
 
         SenderImpl sender = mock(SenderImpl.class);
         FieldSetter.setField(connection, connection.getClass().getDeclaredField("sender"), sender);

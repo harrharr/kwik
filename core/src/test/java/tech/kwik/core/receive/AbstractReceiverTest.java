@@ -75,4 +75,35 @@ class AbstractReceiverTest {
         assertThat(receiveCallCount.get()).isGreaterThanOrEqualTo(2);
         assertThat(abortedWith).isEmpty();
     }
+
+    //region queue capacity
+    @Test
+    void whenQueueIsFullReceivedPacketsShouldBeDroppedAndCounted() throws Exception {
+        // Given
+        DatagramSocket socket = mock(DatagramSocket.class);
+        AtomicInteger receiveCallCount = new AtomicInteger();
+        CountDownLatch allPacketsReceived = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            if (receiveCallCount.getAndIncrement() < 5) {
+                return null;  // Leaves the (empty) datagram as is, which is fine for queueing
+            }
+            allPacketsReceived.countDown();
+            Thread.sleep(2000);  // Until interrupted by shutdown
+            throw new SocketTimeoutException();
+        }).when(socket).receive(any());
+
+        List<Throwable> abortedWith = new CopyOnWriteArrayList<>();
+        FixedAddressReceiver receiver = new FixedAddressReceiver(socket, mock(Logger.class), abortedWith::add, 3);
+
+        // When
+        receiver.start();
+        assertThat(allPacketsReceived.await(2, TimeUnit.SECONDS)).isTrue();
+
+        // Then
+        assertThat(receiver.getQueueSize()).isEqualTo(3);
+        assertThat(receiver.getDroppedPacketsCount()).isEqualTo(2);
+        assertThat(abortedWith).isEmpty();
+        receiver.shutdown();
+    }
+    //endregion
 }

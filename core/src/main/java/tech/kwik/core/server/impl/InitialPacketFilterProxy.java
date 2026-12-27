@@ -23,7 +23,6 @@ import tech.kwik.core.log.Logger;
 import tech.kwik.core.packet.InitialPacket;
 import tech.kwik.core.packet.LongHeaderPacket;
 import tech.kwik.core.packet.ZeroRttPacket;
-import tech.kwik.core.util.Bytes;
 
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
@@ -60,12 +59,11 @@ public class InitialPacketFilterProxy implements ServerConnectionProxy {
                 connection.parsePackets(datagramNumber, timeReceived, data, sourceAddress);
             }
             else {
-                String type = LongHeaderPacket.determineType(flags, version).getSimpleName();
-                log.info(String.format("Dropping %s (%d bytes) sent to odcid %s.", type, data.remaining(), Bytes.bytesToHex(getOriginalDestinationConnectionId())));
+                log.debug("Dropping longheader packet that is not an initial or a 0-RTT, sent to ODCID", getOriginalDestinationConnectionId());
             }
         }
         else {
-            log.info(String.format("Dropping ShortHeaderPacket (%d bytes) sent to odcid %s.", data.remaining(), Bytes.bytesToHex(getOriginalDestinationConnectionId())));
+            log.debug("Dropping ShortHeaderPacket sent to ODCID", getOriginalDestinationConnectionId());
         }
     }
 

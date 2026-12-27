@@ -40,9 +40,16 @@ import tech.kwik.core.test.TestScheduledExecutor;
 
 import java.net.InetSocketAddress;
 import java.time.Instant;
+import java.util.OptionalInt;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 import static tech.kwik.core.ConnectionTerminatedEvent.CloseReason.IdleTimeout;
@@ -612,6 +619,125 @@ class QuicConnectionImplTest {
     }
 
     @Test
+    void whenDefaultDatagramHandlerQueueIsFullReceivedDatagramShouldBeDropped() throws Exception {
+        // Given
+        Runnable droppedCallback = mock(Runnable.class);
+        connection = new NonAbstractQuicConnection(2, droppedCallback);
+        datagramExtensionIsEnabled();
+        CountDownLatch blockHandler = new CountDownLatch(1);
+        connection.setDatagramHandler(data -> awaitUninterruptibly(blockHandler));
+
+        try {
+            process(new DatagramFrame(new byte[16]));  // Occupies the handler thread
+            process(new DatagramFrame(new byte[16]));  // Queued
+            process(new DatagramFrame(new byte[16]));  // Queued, so queue is full now
+
+            // When
+            assertThatCode(() -> process(new DatagramFrame(new byte[16]))).doesNotThrowAnyException();
+
+            // Then
+            verify(droppedCallback, times(1)).run();
+        }
+        finally {
+            blockHandler.countDown();
+        }
+    }
+
+    @Test
+    void datagramsWaitingForDefaultDatagramHandlerShouldBeReportedAsQueueSize() throws Exception {
+        // Given
+        connection = new NonAbstractQuicConnection(4, () -> {});
+        datagramExtensionIsEnabled();
+        CountDownLatch blockHandler = new CountDownLatch(1);
+        connection.setDatagramHandler(data -> awaitUninterruptibly(blockHandler));
+
+        try {
+            // When
+            process(new DatagramFrame(new byte[16]));  // Occupies the handler thread
+            process(new DatagramFrame(new byte[16]));
+            process(new DatagramFrame(new byte[16]));
+
+            // Then
+            assertThat(connection.getDatagramHandlerQueueSize()).isEqualTo(OptionalInt.of(2));
+        }
+        finally {
+            blockHandler.countDown();
+        }
+    }
+
+    @Test
+    void whenApplicationProvidedExecutorRejectsDatagramItShouldBeDropped() throws Exception {
+        // Given
+        Runnable droppedCallback = mock(Runnable.class);
+        connection = new NonAbstractQuicConnection(4, droppedCallback);
+        datagramExtensionIsEnabled();
+        ExecutorService executor = mock(ExecutorService.class);
+        when(executor.submit(any(Runnable.class))).thenThrow(new RejectedExecutionException());
+        connection.setDatagramHandler(data -> {}, executor);
+
+        // When
+        assertThatCode(() -> process(new DatagramFrame(new byte[16]))).doesNotThrowAnyException();
+
+        // Then
+        verify(droppedCallback).run();
+    }
+
+    @Test
+    void datagramHandlerWithApplicationProvidedExecutorShouldNotReportQueueSize() throws Exception {
+        // Given
+        datagramExtensionIsEnabled();
+
+        // When
+        connection.setDatagramHandler(data -> {}, mock(ExecutorService.class));
+
+        // Then
+        assertThat(connection.getDatagramHandlerQueueSize()).isEmpty();
+    }
+
+    @Test
+    void whenConnectionIsTerminatedDefaultDatagramHandlerThreadShouldEnd() throws Exception {
+        // Given
+        datagramExtensionIsEnabled();
+        Thread handlerThread = startDefaultDatagramHandler();
+
+        // When
+        connection.terminate();
+
+        // Then
+        handlerThread.join(2000);
+        assertThat(handlerThread.isAlive()).isFalse();
+    }
+
+    @Test
+    void whenDefaultDatagramHandlerIsReplacedItsThreadShouldEnd() throws Exception {
+        // Given
+        datagramExtensionIsEnabled();
+        Thread handlerThread = startDefaultDatagramHandler();
+
+        // When
+        connection.setDatagramHandler(data -> {});
+
+        // Then
+        handlerThread.join(2000);
+        assertThat(handlerThread.isAlive()).isFalse();
+    }
+
+    @Test
+    void whenConnectionIsTerminatedApplicationProvidedDatagramHandlerExecutorShouldNotBeShutDown() throws Exception {
+        // Given
+        datagramExtensionIsEnabled();
+        ExecutorService executor = mock(ExecutorService.class);
+        connection.setDatagramHandler(data -> {}, executor);
+
+        // When
+        connection.terminate();
+
+        // Then
+        verify(executor, never()).shutdown();
+        verify(executor, never()).shutdownNow();
+    }
+
+    @Test
     void whenReceivingDatagramWhenNotEnabeldConnectionShouldBeTerminatedWithAnError() throws Exception {
         // Given
         connectionEncryptionLevel(App);
@@ -703,6 +829,30 @@ class QuicConnectionImplTest {
         connection.processCommonTransportParameters(transportParameters);
     }
 
+    private void process(DatagramFrame datagramFrame) {
+        connection.process(datagramFrame, mock(QuicPacket.class), mock(PacketMetaData.class));
+    }
+
+    /**
+     * Sets the default datagram handler and lets it handle a datagram, so that its executor has started a thread.
+     * @return the thread the datagram handler runs on
+     */
+    private Thread startDefaultDatagramHandler() throws Exception {
+        CompletableFuture<Thread> handlerThread = new CompletableFuture<>();
+        connection.setDatagramHandler(data -> handlerThread.complete(Thread.currentThread()));
+        process(new DatagramFrame(new byte[16]));
+        return handlerThread.get(5, TimeUnit.SECONDS);
+    }
+
+    private static void awaitUninterruptibly(CountDownLatch latch) {
+        try {
+            latch.await(5, TimeUnit.SECONDS);
+        }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private void connectionEncryptionLevel(EncryptionLevel level) throws Exception {
         FieldSetter.setField(connection, QuicConnectionImpl.class.getDeclaredField("currentEncryptionLevel"), level);
     }
@@ -713,6 +863,12 @@ class QuicConnectionImplTest {
 
         NonAbstractQuicConnection() {
             super(Version.getDefault(), Role.Server, null, null, "", new NullLogger());
+            idleTimer = new IdleTimer(this, log);
+            streamManager = mock(StreamManager.class);
+        }
+
+        NonAbstractQuicConnection(int datagramHandlerQueueCapacity, Runnable datagramFrameDroppedCallback) {
+            super(Version.getDefault(), Role.Server, null, null, "", datagramHandlerQueueCapacity, datagramFrameDroppedCallback, new NullLogger());
             idleTimer = new IdleTimer(this, log);
             streamManager = mock(StreamManager.class);
         }

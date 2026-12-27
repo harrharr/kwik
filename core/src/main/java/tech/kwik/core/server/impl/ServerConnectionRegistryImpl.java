@@ -96,11 +96,12 @@ public class ServerConnectionRegistryImpl implements ServerConnectionRegistry {
     }
 
     ServerConnectionProxy removeConnection(ServerConnectionImpl connection) {
-        // Remove the entry that is registered with the original dcid or retry dcid.
-        ServerConnectionProxy removed = currentConnections.remove(connectionSource(connection.getOriginalDestinationConnectionId()));
-        if (removed == null) {  // If the connection was established after a retry, the connection was initially registered with the retry dcid, not the original dcid.
-            removed = currentConnections.remove(connectionSource(connection.getRetrySourceConnectionId()));
-        }
+        // Remove the entry that is registered with the dcid of the client's first initial packet. If the connection was
+        // established after a retry, this is the retry source connection ID; the original dcid was never registered
+        // for this connection, so it must not be removed, as an entry with that value would belong to another connection.
+        byte[] retrySourceConnectionId = connection.getRetrySourceConnectionId();
+        byte[] initialDcid = retrySourceConnectionId != null? retrySourceConnectionId: connection.getOriginalDestinationConnectionId();
+        ServerConnectionProxy removed = currentConnections.remove(connectionSource(initialDcid));
 
         // Remove all entries that are registered with the active cids
         List<ServerConnectionProxy> removedConnections = connection.getActiveConnectionIds().stream()

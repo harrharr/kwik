@@ -50,6 +50,8 @@ public interface DatagramExtension {
      * Set the handler that will be called when a datagram is received.
      * The handler is called on a separate thread, but the same thread is used for all handler invocations, so handling
      * of datagrams is serialized.
+     * Received datagrams wait in a queue with limited capacity until the handler processes them; when the queue is
+     * full (because the handler cannot keep up), newly received datagrams are dropped.
      * @param handler
      */
     void setDatagramHandler(Consumer<byte[]> handler);
@@ -57,6 +59,12 @@ public interface DatagramExtension {
     /**
      * Set the handler that will be called when a datagram is received.
      * The handler is called on the provided executor.
+     * When the executor rejects the task (e.g. because its queue is full), the received datagram is dropped.
+     * Received datagrams are not flow controlled, so a peer can send them faster than the handler processes them. Use
+     * an executor with a bounded queue (e.g. a {@link java.util.concurrent.ThreadPoolExecutor} with a bounded
+     * {@link java.util.concurrent.BlockingQueue}); with an unbounded queue, such as the one used by
+     * {@link java.util.concurrent.Executors#newSingleThreadExecutor()}, datagrams that are waiting to be handled can
+     * use an unlimited amount of memory.
      * @param handler
      * @param callbackExecutor
      */

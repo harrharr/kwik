@@ -112,6 +112,29 @@ class ServerConnectionRegistryImplTest {
     }
 
     @Test
+    void removeConnectionCreatedAfterRetryShouldRemoveRetrySourceConnectionIdEvenWhenOriginalDcidIsRegistered() {
+        // Given
+        byte[] originalDcid = new byte[] {1, 2, 3};
+        byte[] retrySourceCid = new byte[] {4, 5, 6};
+        byte[] connectionId = new byte[] {7, 8, 9};
+
+        // A connection created after a retry is registered with the retry source connection ID, not with the original dcid
+        registerConnectionWithOriginalAndInitialConnectionId(retrySourceCid, connectionId);
+        // Something else is registered with (the value of) the original dcid
+        serverConnectionRegistry.registerConnection(mock(ServerConnectionProxy.class), originalDcid);
+
+        // When
+        ServerConnectionImpl serverConnection = mock(ServerConnectionImpl.class);
+        when(serverConnection.getOriginalDestinationConnectionId()).thenReturn(originalDcid);
+        when(serverConnection.getRetrySourceConnectionId()).thenReturn(retrySourceCid);
+        when(serverConnection.getActiveConnectionIds()).thenReturn(List.of(connectionId));
+        serverConnectionRegistry.removeConnection(serverConnection);
+
+        // Then
+        assertThat(serverConnectionRegistry.isExistingConnection(null, retrySourceCid)).isEmpty();
+    }
+
+    @Test
     void waitForAllConnectionsToCloseShouldTimeout() {
         // Given
         Duration timeout = Duration.ofMillis(25);
@@ -156,9 +179,9 @@ class ServerConnectionRegistryImplTest {
     }
 
     void registerConnectionWithOriginalAndInitialConnectionId(byte[] originalDcid, byte[] connectionId) {
-        ServerConnectionCandidate serverConnectionCandidate = mock(ServerConnectionCandidate.class);
-        when(serverConnectionCandidate.getOriginalDestinationConnectionId()).thenReturn(originalDcid);
-        serverConnectionRegistry.registerConnection(serverConnectionCandidate, originalDcid);
+        InitialPacketFilterProxy initialPacketFilterProxy = mock(InitialPacketFilterProxy.class);
+        when(initialPacketFilterProxy.getOriginalDestinationConnectionId()).thenReturn(originalDcid);
+        serverConnectionRegistry.registerConnection(initialPacketFilterProxy, originalDcid);
 
         ServerConnectionProxy serverConnectionProxy = mock(ServerConnectionProxy.class);
         when(serverConnectionProxy.getOriginalDestinationConnectionId()).thenReturn(originalDcid);

@@ -121,6 +121,62 @@ public interface ServerConnector extends AutoCloseable {
          */
         Builder withHandshakeTimeout(Duration timeout);
 
+        /**
+         * Sets the capacity of the queue that holds received datagrams until the server connector processes them.
+         * When the queue is full, newly received datagrams are dropped. If this method is not called, the default
+         * capacity of 1024 datagrams is used.
+         * @param capacity  the maximum number of datagrams in the receive queue, must be positive
+         * @return  the builder
+         * @throws IllegalArgumentException  if the capacity is not positive
+         */
+        Builder withReceiveQueueCapacity(int capacity);
+
+        /**
+         * Sets the capacity of the per-connection queue that holds received datagrams until the connection processes
+         * them. When the queue of a connection is full, newly received datagrams for that connection are dropped.
+         * If this method is not called, the default capacity of 64 datagrams is used.
+         * @param capacity  the maximum number of datagrams in the receive queue of each connection, must be positive
+         * @return  the builder
+         * @throws IllegalArgumentException  if the capacity is not positive
+         */
+        Builder withConnectionReceiveQueueCapacity(int capacity);
+
+        /**
+         * Sets the capacity of the queue that holds received packets that do not belong to an existing connection (such
+         * as initial packets that may create a new connection) until they are processed. When the queue is full, newly
+         * received packets for new connections are dropped. If this method is not called, the default capacity of 256
+         * packets is used.
+         * @param capacity  the maximum number of packets in the connection creation queue, must be positive
+         * @return  the builder
+         * @throws IllegalArgumentException  if the capacity is not positive
+         */
+        Builder withConnectionCreationQueueCapacity(int capacity);
+
+        /**
+         * Sets the capacity of the per-connection queue that holds received datagram frames (RFC 9221) until the
+         * datagram handler processes them. This applies only to connections whose datagram handler is set with
+         * {@link tech.kwik.core.DatagramExtension#setDatagramHandler(java.util.function.Consumer)}; when an executor is
+         * passed to {@link tech.kwik.core.DatagramExtension#setDatagramHandler(java.util.function.Consumer, java.util.concurrent.ExecutorService)},
+         * the queueing behaviour is determined by that executor. When the queue of a connection is full, newly received
+         * datagram frames for that connection are dropped. If this method is not called, the default capacity of 64
+         * datagram frames is used.
+         * @param capacity  the maximum number of datagram frames in the datagram handler queue of each connection, must be positive
+         * @return  the builder
+         * @throws IllegalArgumentException  if the capacity is not positive
+         */
+        Builder withDatagramHandlerQueueCapacity(int capacity);
+
+        /**
+         * Sets the maximum number of connections this server connector maintains at the same time. When the maximum
+         * is reached, a client trying to set up a new connection receives an Initial packet with a CONNECTION_REFUSED
+         * error. Connections that are closing or draining still count until they are terminated. If this method is not
+         * called, the default maximum of 1,000 connections is used.
+         * @param maxConnections  the maximum number of connections, must be positive
+         * @return  the builder
+         * @throws IllegalArgumentException  if the maximum is not positive
+         */
+        Builder withMaxConnections(int maxConnections);
+
         Builder withLogger(Logger log);
 
         /**

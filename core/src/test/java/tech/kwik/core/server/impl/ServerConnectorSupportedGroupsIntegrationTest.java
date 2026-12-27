@@ -45,7 +45,7 @@ import static tech.kwik.agent15.TlsConstants.NamedGroup.*;
  * the connection and the TLS engine.
  */
 @Timeout(60)
-class ServerConnectorSupportedGroupsTest {
+class ServerConnectorSupportedGroupsIntegrationTest {
 
     private static final String ALPN = "test-groups";
 
