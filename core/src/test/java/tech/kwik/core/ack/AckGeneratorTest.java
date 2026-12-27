@@ -38,6 +38,7 @@ import tech.kwik.core.test.TestClock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -551,6 +552,103 @@ class AckGeneratorTest {
         assertThat(ack.getAcknowledgedRanges().size()).isLessThan(packetCount);
         assertThat(rangesToAcknowledge()).isEqualTo(ack.getAcknowledgedRanges());
     }
+
+    @Test
+    void largeAckShouldBeKeptWithMostRecentRangesExactAndOlderRangesSummarized() throws Exception {
+        // Given
+        receivePacketsWithGaps(0, 1000);  // So that the ack contains the maximum number of ranges
+
+        // When
+        AckFrame ack = ackGenerator.generateAckForPacket(0).get();
+
+        // Then
+        List<Range> ackRanges = ack.getAcknowledgedRanges();
+        List<Range> keptRanges = ackSentWithPacket().get(0L);
+        assertThat(keptRanges).hasSize(9);
+        assertThat(keptRanges.subList(0, 8)).isEqualTo(ackRanges.subList(0, 8));
+        assertThat(keptRanges.get(8)).isEqualTo(new Range(ackRanges.get(ackRanges.size() - 1).getSmallest(), ackRanges.get(8).getLargest()));
+    }
+
+    @Test
+    void smallAckShouldBeKeptUnchanged() throws Exception {
+        // Given
+        receivePacketsWithGaps(0, 9);
+
+        // When
+        AckFrame ack = ackGenerator.generateAckForPacket(0).get();
+
+        // Then
+        assertThat(ackSentWithPacket().get(0L)).isEqualTo(ack.getAcknowledgedRanges());
+    }
+
+    @Test
+    void whenSummarizedAckIsAcknowledgedAllItsRangesShouldBeRemoved() throws Exception {
+        // Given
+        receivePacketsWithGaps(0, 1000);  // So that the ack contains the maximum number of ranges
+        ackGenerator.generateAckForPacket(0);
+
+        // When
+        ackGenerator.process(new AckFrame(0));
+
+        // Then
+        assertThat(ackGenerator.hasAckToSend()).isFalse();
+    }
+    //endregion
+
+    //region summarizeRanges
+    @Test
+    void singleRangeShouldNotBeSummarized() {
+        // Given
+        List<Range> ranges = List.of(range(3, 9));
+
+        // When
+        List<Range> summarized = AckGenerator.summarizeRanges(ranges);
+
+        // Then
+        assertThat(summarized).containsExactly(range(3, 9));
+    }
+
+    @Test
+    void nineRangesShouldNotBeSummarized() {
+        // Given
+        List<Range> ranges = List.of(range(80, 85), range(70, 75), range(60, 65), range(50, 55), range(40, 45),
+                range(30, 35), range(20, 25), range(10, 15), range(0, 5));
+
+        // When
+        List<Range> summarized = AckGenerator.summarizeRanges(ranges);
+
+        // Then
+        assertThat(summarized).containsExactly(range(80, 85), range(70, 75), range(60, 65), range(50, 55), range(40, 45),
+                range(30, 35), range(20, 25), range(10, 15), range(0, 5));
+    }
+
+    @Test
+    void whenThereAreTenRangesLastTwoShouldBeSummarizedIntoOne() {
+        // Given
+        List<Range> ranges = List.of(range(90, 95), range(80, 85), range(70, 75), range(60, 65), range(50, 55),
+                range(40, 45), range(30, 35), range(20, 25), range(10, 15), range(0, 5));
+
+        // When
+        List<Range> summarized = AckGenerator.summarizeRanges(ranges);
+
+        // Then
+        assertThat(summarized).containsExactly(range(90, 95), range(80, 85), range(70, 75), range(60, 65), range(50, 55),
+                range(40, 45), range(30, 35), range(20, 25), range(0, 15));
+    }
+
+    @Test
+    void manyRangesShouldBeSummarizedIntoEightExactRangesAndOneRangeCoveringAllOthers() {
+        // Given
+        List<Range> ranges = List.of(range(200, 210), range(180, 190), range(170, 172), range(150, 160), range(140),
+                range(120, 130), range(100, 110), range(90, 95), range(80, 85), range(60, 70), range(40, 41), range(3, 30));
+
+        // When
+        List<Range> summarized = AckGenerator.summarizeRanges(ranges);
+
+        // Then
+        assertThat(summarized).containsExactly(range(200, 210), range(180, 190), range(170, 172), range(150, 160), range(140),
+                range(120, 130), range(100, 110), range(90, 95), range(3, 85));
+    }
     //endregion
 
     //region helpers
@@ -564,6 +662,11 @@ class AckGeneratorTest {
         for (int i = firstPacketIndex; i < firstPacketIndex + count; i++) {
             ackGenerator.packetReceived(new MockPacket(2 * i, 83, EncryptionLevel.App));
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<Long, List<Range>> ackSentWithPacket() throws Exception {
+        return (Map<Long, List<Range>>) new FieldReader(ackGenerator, "ackSentWithPacket").read();
     }
 
     @SuppressWarnings("unchecked")

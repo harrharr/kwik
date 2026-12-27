@@ -42,6 +42,9 @@ public class AckGenerator {
     private static final long MIN_TIME_BETWEEN_CLEANUPS_MS = 10;
     private static final int MAINTAINED_STATE_SIZE_THRESHOLD = 100;
     private static final int MAX_RANGES_TO_KEEP = 490;
+    // The number of most recent ranges of a sent ack that are kept exactly; older ranges are summarized into one range
+    // (see summarizeRanges).
+    private static final int EXACT_RANGES_PER_SENT_ACK = 8;
 
     private final Clock clock;
     private final Version quicVersion = Version.getDefault();
@@ -51,7 +54,7 @@ public class AckGenerator {
     private List<Range> rangesToAcknowledge = new ArrayList<>();
     private boolean newPacketsToAcknowledge;
     private Instant newPacketsToAcknowlegdeSince;
-    // The ranges of the acks sent, by the packet number of the packet they were sent in.
+    // The (summarized) ranges of the acks sent, by the packet number of the packet they were sent in.
     private SortedMap<Long, List<Range>> ackSentWithPacket = new TreeMap<>();
     private int acksNotSend = 0;
     private volatile Instant lastAckRangesCleanup;
@@ -185,7 +188,8 @@ public class AckGenerator {
                     return;
                 }
             }
-            // Process all list ranges that overlap the ack range (there can be more than one).
+            // Process all list ranges that overlap the ack range: there can be more than one, because older ranges of
+            // a sent ack are summarized (see summarizeRanges).
             while (!currentListRange.lessThan(currentAckRange)) {
                 if (currentAckRange.contains(currentListRange)) {  // Contains includes equals.
                     rangeListIterator.remove();
@@ -273,10 +277,36 @@ public class AckGenerator {
     }
 
     public synchronized void registerAckSendWithPacket(AckFrame ackFrame, long packetNumber) {
-        ackSentWithPacket.put(packetNumber, ackFrame.getAcknowledgedRanges());
+        List<Range> ranges = summarizeRanges(ackFrame.getAcknowledgedRanges());
+        ackSentWithPacket.put(packetNumber, ranges);
         newPacketsToAcknowledge = false;
         newPacketsToAcknowlegdeSince = null;
         acksNotSend = 0;
+    }
+
+    /**
+     * Returns the ranges of a sent ack in the form in which they are kept until the ack is acknowledged: the most recent
+     * EXACT_RANGES_PER_SENT_ACK ranges unchanged and all older ranges summarized into one range that runs from the
+     * smallest to the largest packet number of these older ranges.
+     * The ranges kept are only used to remove the ranges from rangesToAcknowledge when the ack is acknowledged, never
+     * to generate an ack frame (that would acknowledge packets that were never received). For that purpose, it is not
+     * necessary to keep track of the exact gaps between older ranges, because these gaps will (in practice) not be
+     * filled: packets are not reordered that much. If it happens anyway, the late packet is removed from the
+     * rangesToAcknowledge when the ack is acknowledged, without having been acknowledged itself, so the peer might
+     * consider it lost; it most likely did so already, as the packet arrived so late.
+     * @param ackRanges  the ranges of the ack frame, sorted in descending order
+     * @return  the ranges to keep, sorted in descending order
+     */
+    static List<Range> summarizeRanges(List<Range> ackRanges) {
+        if (ackRanges.size() <= EXACT_RANGES_PER_SENT_ACK + 1) {
+            return ackRanges;
+        }
+        List<Range> summarized = new ArrayList<>(EXACT_RANGES_PER_SENT_ACK + 1);
+        summarized.addAll(ackRanges.subList(0, EXACT_RANGES_PER_SENT_ACK));
+        long largest = ackRanges.get(EXACT_RANGES_PER_SENT_ACK).getLargest();
+        long smallest = ackRanges.get(ackRanges.size() - 1).getSmallest();
+        summarized.add(new Range(smallest, largest));
+        return summarized;
     }
 
     public boolean wantsAckFromPeer() {
