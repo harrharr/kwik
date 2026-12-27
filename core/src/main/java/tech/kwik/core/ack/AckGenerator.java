@@ -55,7 +55,7 @@ public class AckGenerator {
     private boolean newPacketsToAcknowledge;
     private Instant newPacketsToAcknowlegdeSince;
     // The (summarized) ranges of the acks sent, by the packet number of the packet they were sent in.
-    private SortedMap<Long, List<Range>> ackSentWithPacket = new TreeMap<>();
+    private NavigableMap<Long, List<Range>> ackSentWithPacket = new TreeMap<>();
     private int acksNotSend = 0;
     private volatile Instant lastAckRangesCleanup;
     private final RecoveryStatusProvider recoveryStatusProvider;
@@ -145,6 +145,13 @@ public class AckGenerator {
         }
     }
 
+    /**
+     * Finds the largest packet number acknowledged by the given ack that is a packet in which an ack was sent.
+     * Looks up whole ranges instead of individual packet numbers, so the cost does not depend on the size of the
+     * acknowledged ranges.
+     * @param receivedAck
+     * @return
+     */
     private Optional<Long> findLargest(AckFrame receivedAck) {
         if (ackSentWithPacket.isEmpty()) {
             return Optional.empty();
@@ -152,9 +159,22 @@ public class AckGenerator {
 
         long min = ackSentWithPacket.firstKey();
         long max = ackSentWithPacket.lastKey();
-        return receivedAck.getAckedPacketNumbers(min, max)
-                .filter(pn -> ackSentWithPacket.containsKey(pn))
-                .findFirst();
+        // Ranges are sorted in descending order, so the first range containing a key contains the largest one.
+        for (Range range : receivedAck.getAcknowledgedRanges()) {
+            if (range.getSmallest() > max) {
+                continue;
+            }
+            if (range.getLargest() < min) {
+                break;
+            }
+            // Find the largest key in the map that is below (or equal) range end
+            Long largestKeyInRange = ackSentWithPacket.floorKey(range.getLargest());
+            // If this is actually in the range, the largest has been found. If not, continue with smaller ranges.
+            if (largestKeyInRange != null && largestKeyInRange >= range.getSmallest()) {
+                return Optional.of(largestKeyInRange);
+            }
+        }
+        return Optional.empty();
     }
 
     /**

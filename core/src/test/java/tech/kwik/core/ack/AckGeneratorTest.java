@@ -651,7 +651,105 @@ class AckGeneratorTest {
     }
     //endregion
 
+    //region finding the largest acknowledged packet with ack (via process)
+    @Test
+    void whenAckRangeContainsMultiplePacketsWithAckLargestShouldBeUsed() throws Exception {
+        // Given
+        sendAcksInPackets(10, 12, 14, 20);
+
+        // When
+        ackGenerator.process(new AckFrame(List.of(range(5, 15))));
+
+        // Then
+        assertThat(ackSentWithPacket()).containsOnlyKeys(20L);
+    }
+
+    @Test
+    void whenLargestAckRangeContainsNoPacketWithAckLowerRangeShouldBeUsed() throws Exception {
+        // Given
+        sendAcksInPackets(10, 20, 30);
+
+        // When
+        ackGenerator.process(new AckFrame(List.of(range(21, 29), range(5, 15))));
+
+        // Then
+        assertThat(ackSentWithPacket()).containsOnlyKeys(20L, 30L);
+    }
+
+    @Test
+    void whenPacketsWithAckAreAllInGapsBetweenAckRangesNothingShouldBeRemoved() throws Exception {
+        // Given
+        sendAcksInPackets(10, 20);
+
+        // When
+        ackGenerator.process(new AckFrame(List.of(range(21, 25), range(11, 19), range(1, 9))));
+
+        // Then
+        assertThat(ackSentWithPacket()).containsOnlyKeys(10L, 20L);
+    }
+
+    @Test
+    void whenAckRangesAreAllBelowSmallestPacketWithAckNothingShouldBeRemoved() throws Exception {
+        // Given
+        sendAcksInPackets(10, 20);
+
+        // When
+        ackGenerator.process(new AckFrame(List.of(range(5, 8), range(1, 3))));
+
+        // Then
+        assertThat(ackSentWithPacket()).containsOnlyKeys(10L, 20L);
+    }
+
+    @Test
+    void whenAckRangesAreAllAboveLargestPacketWithAckNothingShouldBeRemoved() throws Exception {
+        // Given
+        sendAcksInPackets(10, 20);
+
+        // When
+        ackGenerator.process(new AckFrame(List.of(range(30, 40), range(25, 27))));
+
+        // Then
+        assertThat(ackSentWithPacket()).containsOnlyKeys(10L, 20L);
+    }
+
+    @Test
+    void ackRangesAboveLargestPacketWithAckShouldBeSkippedAndLowerRangesUsed() throws Exception {
+        // Given
+        sendAcksInPackets(10, 20);
+
+        // When
+        ackGenerator.process(new AckFrame(List.of(range(30, 40), range(22, 25), range(5, 15))));
+
+        // Then
+        assertThat(ackSentWithPacket()).containsOnlyKeys(20L);
+    }
+
+    @Test
+    @Timeout(value = 1, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void largeAckRangeWithoutPacketWithAckShouldBeProcessedEfficiently() throws Exception {
+        // Given
+        long largePacketNumber = (long) Integer.MAX_VALUE * 1000;
+        sendAcksInPackets(0, largePacketNumber);
+
+        // When
+        ackGenerator.process(new AckFrame(new Range(1L, largePacketNumber - 1)));
+
+        // Then
+        assertThat(ackSentWithPacket()).containsOnlyKeys(0L, largePacketNumber);
+    }
+    //endregion
+
     //region helpers
+    /**
+     * Sends an ack in each of the packets with the given packet numbers.
+     */
+    private void sendAcksInPackets(long... packetNumbers) {
+        ackGenerator.packetReceived(new MockPacket(0, 83, EncryptionLevel.App));
+        for (long packetNumber : packetNumbers) {
+            ackGenerator.generateAckForPacket(packetNumber);
+        }
+    }
+
     enum LargeAckState { RANGES, ACK_SENT_LOG }
 
     /**
