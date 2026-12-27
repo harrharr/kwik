@@ -24,12 +24,12 @@ package tech.kwik.core.server;
 public interface ServerConnectorStatisticsMBean {
 
     /**
-     * @return the number of received packets that were dropped because the receive queue was full
+     * @return the number of received packets that were dropped because the shared server receive queue was full
      */
     int getDroppedPacketsCount();
 
     /**
-     * @return the number of received packets currently in the receive queue, waiting to be processed
+     * @return the number of received packets currently in the shared server receive queue, waiting to be processed
      */
     int getReceiveQueueSize();
 
@@ -53,7 +53,7 @@ public interface ServerConnectorStatisticsMBean {
 
     /**
      * @return the number of received packets that do not belong to an existing connection (such as initial packets),
-     * currently waiting to be processed by the connection creator
+     * currently waiting to be processed (i.e. have a connection created or not)
      */
     int getConnectionCreationQueueSize();
 
@@ -76,21 +76,21 @@ public interface ServerConnectorStatisticsMBean {
     int getRefusedConnectionsCount();
 
     /**
-     * @return the total number of received datagram frames (RFC 9221), over all connections, that were dropped because
+     * @return the total number of received (RFC 9221) datagram frames, over all connections, that were dropped because
      * the datagram handler of the connection could not accept them (e.g. because its queue was full)
      */
     int getDroppedDatagramFramesCount();
 
     /**
-     * @return the average number of received datagram frames waiting to be handled by the datagram handler of a
-     * connection, over all current connections that use the default datagram handler executor
+     * @return the average number of received (RFC 9221) datagram frames waiting to be handled by the datagram handler
+     * of a connection, over all current connections that use the default datagram handler executor
      */
     double getAverageDatagramHandlerQueueSize();
 
     /**
-     * @return the high water mark of the number of received datagram frames waiting to be handled by the datagram
-     * handler of a single connection; queue sizes are only sampled when {@link #getAverageDatagramHandlerQueueSize()}
-     * is read
+     * @return the high water mark of the number of received (RFC 9221) datagram frames waiting to be handled by the
+     * datagram handler of a single connection; queue sizes are only sampled when
+     * {@link #getAverageDatagramHandlerQueueSize()} is read
      */
     int getMaxDatagramHandlerQueueSize();
 }
