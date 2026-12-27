@@ -57,7 +57,7 @@ public class ServerRolePacketParser extends PacketParser {
             // https://www.rfc-editor.org/rfc/rfc9369.html#name-compatible-negotiation-requ
             // "Both endpoints MUST send Handshake or 1-RTT packets using the negotiated version. An endpoint MUST
             //  drop packets using any other version."
-            log.warn("Dropping packet not using negotiated version");
+            log.debug("Dropping packet not using negotiated version");
             throw new InvalidPacketException("invalid version");
         }
         else if (packet.getEncryptionLevel() == ZeroRTT) {
@@ -72,7 +72,7 @@ public class ServerRolePacketParser extends PacketParser {
             aead = connectionSecrets.getInitialPeerSecretsForVersion(packet.getVersion());
         }
         else {
-            log.warn("Dropping packet not using negotiated version");
+            log.debug("Dropping packet not using negotiated version");
             throw new InvalidPacketException("invalid version");
         }
         return aead;

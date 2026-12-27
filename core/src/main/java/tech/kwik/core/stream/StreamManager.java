@@ -263,7 +263,7 @@ public class StreamManager {
                 }
             }
             else {
-                log.warn("Receiving frame for non-existent stream " + streamId);
+                log.debug("Receiving frame for non-existent stream " + streamId);
             }
         }
     }
@@ -308,7 +308,7 @@ public class StreamManager {
         }
         else {
             // Attempt to re-open a closed stream, could be due to re-ordering, so ignore
-            log.warn("Receiving data for already closed peer-initiated stream " + requestedStreamId + " (ignoring)");
+            log.debug("Receiving data for already closed peer-initiated stream " + requestedStreamId + " (ignoring)");
         }
     }
 

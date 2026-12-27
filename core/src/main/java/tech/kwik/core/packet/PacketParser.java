@@ -82,13 +82,13 @@ public abstract class PacketParser {
                     nrOfPacketBytes = data.remaining();
                 }
                 if (!handleUnprotectPacketFailureFunction.apply(data, cannotParse)) {
-                    if (cannotParse instanceof  MissingKeysException) {
+                    if (cannotParse instanceof MissingKeysException) {
                         if (((MissingKeysException) cannotParse).getMissingKeysCause() != MissingKeysException.Cause.DiscardedKeys) {
-                            log.warn("Discarding packet (" + nrOfPacketBytes + " bytes) that cannot be decrypted (" + cannotParse.getMessage() + ")");
+                            log.debug("Discarding packet (" + nrOfPacketBytes + " bytes) that cannot be decrypted (" + cannotParse.getMessage() + ")");
                         }
                     }
                     else {
-                        log.error("Discarding packet (" + nrOfPacketBytes + " bytes) that cannot be decrypted (" + cannotParse + ")");
+                        log.debug("Discarding packet (" + nrOfPacketBytes + " bytes) that cannot be decrypted (" + cannotParse + ")");
                     }
                 }
             }

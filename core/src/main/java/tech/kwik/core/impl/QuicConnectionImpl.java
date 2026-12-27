@@ -503,7 +503,7 @@ public abstract class QuicConnectionImpl implements QuicConnection, PacketProces
 
     @Override
     public void process(DataBlockedFrame dataBlockedFrame, QuicPacket packet, PacketMetaData metaData) {
-        log.warn("Received " + dataBlockedFrame);
+        log.debug("Received " + dataBlockedFrame);
     }
 
     @Override
@@ -614,12 +614,12 @@ public abstract class QuicConnectionImpl implements QuicConnection, PacketProces
 
     @Override
     public void process(StreamDataBlockedFrame streamDataBlockedFrame, QuicPacket packet, PacketMetaData metaData) {
-        log.warn("Received " + streamDataBlockedFrame);
+        log.debug("Received " + streamDataBlockedFrame);
     }
 
     @Override
     public void process(StreamsBlockedFrame streamsBlockedFrame, QuicPacket packet, PacketMetaData metaData) {
-        log.warn("Received " + streamsBlockedFrame);
+        log.debug("Received " + streamsBlockedFrame);
     }
 
     protected CryptoStream getCryptoStream(EncryptionLevel encryptionLevel) {
