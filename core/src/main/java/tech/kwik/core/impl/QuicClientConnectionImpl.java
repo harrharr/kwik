@@ -778,7 +778,6 @@ public class QuicClientConnectionImpl extends QuicConnectionImpl implements Quic
                 byte[] peerConnectionId = packet.getSourceConnectionId();
                 connectionIdManager.registerInitialPeerCid(peerConnectionId);
                 connectionIdManager.registerRetrySourceConnectionId(peerConnectionId);
-                log.debug("Changing destination connection id into: " + bytesToHex(peerConnectionId));
                 generateInitialKeys(peerConnectionId);
                 ((ClientRolePacketParser) parser).setOriginalDestinationConnectionId(peerConnectionId);
 
@@ -1154,7 +1153,6 @@ public class QuicClientConnectionImpl extends QuicConnectionImpl implements Quic
         }
         else {
             // If the client has sent 0-rtt, the flow controller will already have been initialized with "remembered" values
-            log.debug("Updating flow controller with new transport parameters");
             // TODO: this should be postponed until all 0-rtt packets are sent
             flowController.updateInitialValues(peerTransportParams);
         }

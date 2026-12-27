@@ -71,7 +71,6 @@ public class VersionNegotiationPacket extends QuicPacket {
 
     @Override
     public void parse(ByteBuffer buffer, Aead aead, long largestPacketNumber, Logger log, int sourceConnectionIdLength) throws DecryptionException, InvalidPacketException {
-        log.debug("Parsing VersionNegotationPacket");
         int packetLength = buffer.limit() - buffer.position();
         if (packetLength < MIN_PACKET_LENGTH) {
             throw new InvalidPacketException();
@@ -100,14 +99,11 @@ public class VersionNegotiationPacket extends QuicPacket {
         }
         sourceConnectionId = new byte[srcConnIdLength];
         buffer.get(sourceConnectionId);
-        log.debug("Destination connection id", destinationConnectionId);
-        log.debug("Source connection id", sourceConnectionId);
 
         while (buffer.remaining() >= 4) {
             int versionData = buffer.getInt();
             Version supportedVersion = Version.parse(versionData);
             serverSupportedVersions.add(supportedVersion);
-            log.debug("Server supports version " + supportedVersion);
         }
 
         packetSize = buffer.limit();

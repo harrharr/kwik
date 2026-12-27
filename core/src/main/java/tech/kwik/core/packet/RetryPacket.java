@@ -128,7 +128,6 @@ public class RetryPacket extends QuicPacket {
 
     @Override
     public void parse(ByteBuffer buffer, Aead aead, long largestPacketNumber, Logger log, int sourceConnectionIdLength) throws DecryptionException, InvalidPacketException {
-        log.debug("Parsing " + this.getClass().getSimpleName());
         if (buffer.remaining() < MIN_PACKET_LENGTH) {
             throw new InvalidPacketException();
         }
@@ -162,9 +161,6 @@ public class RetryPacket extends QuicPacket {
         }
         sourceConnectionId = new byte[srcConnIdLength];
         buffer.get(sourceConnectionId);
-
-        log.debug("Destination connection id", destinationConnectionId);
-        log.debug("Source connection id", sourceConnectionId);
 
         if (buffer.remaining() < RETRY_INTEGRITY_TAG_LENGTH) {
             throw new InvalidPacketException();

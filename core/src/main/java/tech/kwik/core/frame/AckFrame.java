@@ -151,7 +151,6 @@ public class AckFrame extends QuicFrame {
     }
 
     public AckFrame parse(ByteBuffer buffer, Logger log) throws InvalidIntegerEncodingException, IntegerTooLargeException, TransportError {
-        log.debug("Parsing AckFrame");
         acknowledgedRanges = new ArrayList<>();
 
         int frameType = buffer.get();

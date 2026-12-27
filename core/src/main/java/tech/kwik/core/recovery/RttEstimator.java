@@ -95,8 +95,6 @@ public class RttEstimator implements RttProvider {
             rttVar = (3 * rttVar + currentRttVar + 2) / 4;        // Add 2 to round to nearest integer
             smoothedRtt = (7 * smoothedRtt + rttSample + 4) / 8;  // Add 4 to round to nearest integer
         }
-
-        log.debug("RTT: " + previousSmoothed + " + " + rttSample + " -> " + smoothedRtt);
     }
 
     @Override

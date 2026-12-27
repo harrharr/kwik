@@ -56,8 +56,6 @@ public class NewTokenFrame extends QuicFrame {
         newToken = new byte[tokenLength];
         buffer.get(newToken);
 
-        log.debug("Got New Token: ", newToken);
-
         return this;
     }
 

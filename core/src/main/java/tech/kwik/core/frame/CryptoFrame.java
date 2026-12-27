@@ -83,7 +83,6 @@ public class CryptoFrame extends QuicFrame implements StreamElement {
     }
 
     public CryptoFrame parse(ByteBuffer buffer, Logger log) throws InvalidIntegerEncodingException, IntegerTooLargeException, TransportError {
-        log.debug("Parsing Crypto frame");
         buffer.get();
 
         offset = VariableLengthInteger.parseLong(buffer);
