@@ -157,8 +157,12 @@ public class AckGenerator {
                 .findFirst();
     }
 
-    private void removeAndBefore(Long largestWithAck) {
-        ackSentWithPacket.keySet().removeIf(key -> key <= largestWithAck);
+    /**
+     * Remove data about acks sent for all (ack-carrying) packet with packet number equal or smaller than the given packet number.
+     * @param packetNumber
+     */
+    private void removeAndBefore(Long packetNumber) {
+        ackSentWithPacket.headMap(packetNumber + 1).clear();
     }
 
     /**
