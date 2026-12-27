@@ -122,7 +122,7 @@ public interface ServerConnector extends AutoCloseable {
         Builder withHandshakeTimeout(Duration timeout);
 
         /**
-         * Sets the capacity of the queue that holds received datagrams until the server connector processes them.
+         * Sets the capacity of the queue that holds received UDP datagrams until the server connector processes them.
          * When the queue is full, newly received datagrams are dropped. If this method is not called, the default
          * capacity of 1024 datagrams is used.
          * @param capacity  the maximum number of datagrams in the receive queue, must be positive
@@ -132,7 +132,7 @@ public interface ServerConnector extends AutoCloseable {
         Builder withReceiveQueueCapacity(int capacity);
 
         /**
-         * Sets the capacity of the per-connection queue that holds received datagrams until the connection processes
+         * Sets the capacity of the per-connection queue that holds received UDP datagrams until the connection processes
          * them. When the queue of a connection is full, newly received datagrams for that connection are dropped.
          * If this method is not called, the default capacity of 64 datagrams is used.
          * @param capacity  the maximum number of datagrams in the receive queue of each connection, must be positive

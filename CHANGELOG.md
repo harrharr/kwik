@@ -1,5 +1,59 @@
 # Releases
 
+## 0.13 (2026-12-27)
+
+Various internal (server) queues that used to be unbounded, are now limited in size. The defaults are chosen to support
+normal use, so in most cases there is no need to change anything. If you do see unexpected behaviour (e.g. packets or
+connections that seem to get lost), you can check what is going on via JMX: MBean
+`tech.kwik:type=ServerConnector,port=<port>` (interface `ServerConnectorStatisticsMBean`) shows the current queue
+sizes and how many packets or datagram frames were dropped because a queue was full. If needed, the queue sizes can be
+adjusted via methods on the `ServerConnector.Builder`; see the
+[javadoc](https://github.com/ptrd/kwik/blob/master/core/src/main/java/tech/kwik/core/server/ServerConnector.java)
+for explanations of these methods.
+
+- server: enforce maximum of open connections (default 1000; beyond the limit a `CONNECTION_REFUSED` error is returned);
+  maximum is configurable via `ServerConnector.Builder.withMaxConnections()`
+- server: both general receive queue and connection specific receive queues have a limit on the number of UDP datagrams
+  that is queued (defaults: 1024 for the general (shared) queue and 64 for the connection specific queue)
+- client: receive queue is limited to a default of 1024 datagrams
+- server: connection creation queue has maximum size (default 256)
+- server: statistics (connection count, refused connections, queue sizes, dropped packets) are exposed via JMX, as
+  MBean `tech.kwik:type=ServerConnector,port=<port>` (interface `ServerConnectorStatisticsMBean`)
+- received datagram frames (RFC 9221) are dropped when the datagram handler cannot keep up; default queue limit is 64 
+  per connection
+- server: log messages about unusual or invalid traffic are logged at debug level instead of warn/info
+- memory used for tracking received packets (ack ranges) is now limited
+- fix: race in the crypto stream could corrupt handshake data
+  ([issue 108](https://github.com/ptrd/kwik/issues/108))
+- fix: race when the anti-amplification limit was reached could cause a busy loop in the sender
+- fix: do not send a path response to a new address when no new connection id is available
+- fix: several robustness fixes in packet handling
+- reserved transport parameters are no longer logged as unknown
+
+## 0.12.5 (2026-12-04)
+
+- server: when connection migration is disabled, path challenges are only answered on the original client address
+- fix: when a server connection ended unexpectedly, its idle timer and scheduler kept running
+- fix: very large `MAX_STREAMS` values could lead to connection termination
+- fix: when the maximum number of peer-initiated bidirectional streams was set to 0, the peer could open an unlimited
+  number of streams
+- fix: ACK frames with very large ranges took a long time to process
+- fix: keep-alive misbehaved with a small idle timeout
+- fix: overflow could lead to a negative ack delay
+
+## 0.12.4 (2026-11-30)
+
+- introduced handshake timeout: server connections that do not complete the handshake in time (default 30 seconds) are 
+  dropped silently; timeout is configurable via `ServerConnector.Builder.withHandshakeTimeout()`
+- connection close frames no longer contain a reason phrase
+- fix: race between explicit close and idle timeout could lead to exception
+  ([issue 106](https://github.com/ptrd/kwik/issues/106))
+- fix: exception when running a client and a server with retry enabled in the same process
+- fix: overflow of the server's anti-amplification limit
+- h09: fixes in `LimitedInputStream`: reading and skipping now respect the exact limit, reading 0 bytes and reading after
+  end of stream follow the `InputStream` contract
+- cli: `-h` / `--help` now prints help
+
 ## 0.12.3 (2026-11-15)
 
 - added connection migration method to client: `QuicClientConnection.migrate(Duration)` moves the connection to a new  
